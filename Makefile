@@ -12,7 +12,7 @@ K                 := microk8s kubectl
 PROFILE           ?= station-full          # station-full = 4096 envs (D6); station-gui = concurrent GUI
 ITERATIONS        ?= 500                    # overwritten by calibration results (P3)
 
-.PHONY: registry image station check shell tb train calibrate lint logs-delete help
+.PHONY: registry image station check shell tb train calibrate lint mempool backup help
 
 help:
 	@echo "make registry   deploy/refresh the in-cluster image registry (D7)"
@@ -23,6 +23,8 @@ help:
 	@echo "make train      warm-start fine-tune the walker (PROFILE, ITERATIONS)"
 	@echo "make calibrate  run the env-count x iterations timing matrix (P3)"
 	@echo "make tb         port-forward TensorBoard to :6006"
+	@echo "make mempool    GO/NO-GO probe: can CUDA allocate inside a graph capture? (run after any GPU change)"
+	@echo "make backup     refresh /srv/microduck/backup (repo bundle, pinned checkout, PVC data, cluster state)"
 
 registry:
 	$(K) apply -f k8s/infra/registry.yaml
@@ -50,6 +52,15 @@ calibrate:
 
 tb:
 	$(K) -n $(NS) port-forward deploy/station 6006:6006
+
+# The gate that stopped P1/P3: MicroDuck's mjwarp backend allocates during CUDA graph capture.
+# ~60 s, and it uses the lab's own torch+warp rather than a wheel that may not even run on
+# Blackwell (the local torch 2.9.0+cu126 image cannot: "no kernel image is available").
+mempool:
+	./scripts/check-mempool.sh
+
+backup:
+	./scripts/backup.sh
 
 # Cheap guard that already earned its keep: an unquoted multi-line comment inside
 # fetch-assets.sh reached the pod as shell syntax and only failed at run time, minutes
