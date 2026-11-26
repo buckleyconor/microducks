@@ -1,6 +1,6 @@
 # STATE — resume playbook (written before the VM shutdown for the GPU change)
 
-Last updated: prototype at commit `e02e98a`, station Running, **15 PASS / 0 FAIL**, lab physics
+Last updated: prototype at commit `c42b8fc` (clean tree), station Running, **15 PASS / 0 FAIL**, lab physics
 **blocked** by CUDA memory pools being unavailable (`notes/BLOCKER-vgpu-mempool.md`).
 
 ---
@@ -68,7 +68,8 @@ Everything above is on persistent disk; nothing in this prototype lives only in 
 
 ## 5. Backups — and the honest caveat
 
-`/srv/microduck/backup/` (399 MB): `repo-e02e98a.bundle` (full git history),
+`/srv/microduck/backup/` (399 MB, refreshed by `make backup`): `repo-<short-sha>.bundle`
+(full git history, `git bundle verify` passes),
 `IsaacLab-exp-microduck-802b8d5d.tar.gz` (pinned checkout, no GitHub dependency),
 `station-pvc-essential.tar.gz` (props + walker + lab data), `cluster-state.yaml`,
 `nvidia-smi-q.txt` + driver/docker/microk8s facts, `HEAD.txt`.
@@ -82,7 +83,7 @@ scp -r demouser@$(hostname -I | awk '{print $1}'):/srv/microduck/backup ~/Downlo
 
 Restore (bundle → repo) on any machine:
 ```bash
-git clone /srv/microduck/backup/repo-e02e98a.bundle microduck-gym && cd microduck-gym && git checkout e02e98a
+git clone /srv/microduck/backup/repo-c42b8fc.bundle microduck-gym && cd microduck-gym
 ```
 Restore station data:
 ```bash
