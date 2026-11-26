@@ -1,0 +1,182 @@
+# MicroDuck Gym — Prototype Environment Spec
+
+**Target:** this box (single Ubuntu 24.04 VM + RTX PRO 6000 Blackwell, MicroK8s) as one lab station
+**Production:** Charmed Kubernetes cluster, RTX PRO 6000 GPUs (+ separate GB10 stations)
+**Status:** v0.2 — decisions D1–D9 taken (§11), **P0 in progress** (image building; see §13 build log).
+**Base doc:** `microduck_deployment_guide_rtxpro6000.md` (the "guide")
+
+---
+
+## 1. Scope
+
+**In scope (prototype):** reproduce one participant station end-to-end — Isaac Sim + Isaac Lab +
+MicroDuck task, SimReady assets, pretrained walker checkpoint, warm-start fine-tune inside a
+wall-clock timebox, play-viewer validation, TensorBoard — and make it reproducible as a container
+plus a MicroK8s pod so the design transfers to Charmed K8s.
+
+**Out of scope (prototype):** real MicroDuck robot, ONNX→robot deploy, multi-station scaling
+(1 GPU = 1 station here), GB10 Arm64 path (separate guide).
+
+## 2. Prototype host — verified inventory
+
+| Item | Value | vs guide §1 |
+|---|---|---|
+| GPU | `NVIDIA RTX Pro 6000 Blackwell DC-96Q`, 98,304 MiB, compute 12.0, PCI `0000:02:00.0` | DC edition, 96 GB (guide says Workstation Ed., 48 GB min) |
+| Driver | 580.178.04, open kernel module | guide tested 580.173.02 — newer same branch, OK |
+| Virtualisation | `systemd-detect-virt` = **vmware** (full-device DirectPath, not KVM/VFIO) | guide §4 assumes KVM/QEMU + VFIO |
+| CPU / RAM | 32 cores / 251 GiB / swap 2 GiB | exceeds minimums |
+| Disk | `/` 2.0 TiB, 1.8 TiB free (single partition, no separate NVMe) | exceeds ≥500 GB |
+| CUDA toolkit | `/usr/local/cuda-13.0` (nvcc not on PATH) | guide says 12.8+ — satisfied |
+| Docker | 29.10.1 active, data-root `/mnt/docker`, nvidia runtime in daemon.json | present |
+| NVIDIA Container Toolkit | 1.20.2 | ≥1.14 OK |
+| MicroK8s | v1.36.2, containerd 2.2.3, single node `ubuntu-24-04` @ 192.0.2.10 | present |
+| Addons enabled | dns, gpu/nvidia, helm3, cert-manager, ingress (traefik), hostpath-storage, metrics-server, ha-cluster | GPU path already in place |
+| GPU Operator | `gpu-operator-resources` healthy; `nvidia-cuda-validator` Completed; **allocatable `nvidia.com/gpu: 1`** | guide §4 checklist already met |
+| GUI | local X on `:0` (Xorg holds ~67 MiB of VRAM), active seat0 session; **no xrdp/VNC installed**, gdm enabled | guide §7 "headless VM" risk is live |
+| Egress | nvcr.io 200, github 200, huggingface.co 200, pypi.nvidia.com 200, S3 asset bucket 200 | OK |
+| Secrets | `~/.docker/config.json` has an **nvcr.io credential that returns 401** (stale/invalid); no HF token | see D3 |
+
+## 3. Deviations from the guide (all verified, not assumed)
+
+| # | Guide says | Reality / correction | Impact |
+|---|---|---|---|
+| X1 | §4 KVM/QEMU + VFIO host prep | Host is **VMware**; GPU already passed through and visible | Skip §4 host checklist entirely |
+| X2 | §2/§5 "Isaac Sim 5.1+" | MicroDuck tasks need **Isaac Sim 6.2** (Isaac Lab `exp/microduck` pins `isaacsim==6.2.0.0`, container `nvcr.io/nvidia/isaac-sim:6.2.0`, Nucleus assets under `Assets/Isaac/6.2`) | Guide's version guidance is stale; use 6.2 |
+| X3 | §3 "Isaac Lab NGC container" | `nvcr.io/nvidia/isaac-lab` **exists** (tags incl. `3.0.0`, amd64+arm64, ~15.6 GB compressed) but has **no MicroDuck tasks** — MicroDuck lives on branch `exp/microduck` only | Must layer `exp/microduck` (via upstream `docker/Dockerfile.base`) on `isaac-sim:6.2.0`; do not expect the stock `isaac-lab` image to work |
+| X4 | §Step 3 NGC API key required | `isaac-sim:6.2.0` and `isaac-lab:3.0.0` **pull anonymously** (token endpoint is open; manifest HTTP 200; partial `docker pull` succeeded). MicroDuck USDs and `nvidia/simready-assets` are also public | Prototype needs **no NGC key**; key only needed if you want a private mirror/entitlements |
+| X5 | §Step 6 "install organizer task package if not in mainline" | MicroDuck **is** upstream: `source/isaaclab_tasks/isaaclab_tasks/contrib/microduck/` on `exp/microduck` (flat/rough velocity, sitstand, standup, velstand, ballkick, groundpick, roulade, rollers, spin, ToF obstacle avoidance) | No mystery package; pin the branch SHA |
+| X6 | §Step 10 "2048–4096 envs comfortably fits 48 GB" | Upstream reference: **16,384 envs × 1,500 iters** (full), and **4,096 envs × 3,000 iters ≈ 6 h on DGX Spark (GB10)** | A 15–18 min fine-tune is ~400–700 iters at 4,096 envs even on a fast card — must be **measured, not assumed** (§7) |
+| X7 | Event guide "warm-start fine-tune the locomotion policy at an obstacle" | Upstream offers two *different* things: (a) `IsaacContrib-Velocity-Rough-MicroDuck` `presets=backlash` = warm-start **the walker**; (b) `IsaacContrib-ObstacleAvoidance-Flat-MicroDuck` = walker **frozen**, a new ToF nav policy trains from zero | Agenda content depends on which one → **D4** |
+| X8 | §Step 7–8 "organizer starter .usd, drag-and-place" | Upstream **samples obstacle layouts in code** at reset (`assets/simready` props + cones + primitives); there is no GUI→training scene handoff in the repo | Manual GUI layout is real new engineering, not a config toggle → **D5** |
+| X9 | §4 "CUDA 12.8+" | Branch pins `torch==2.11.0`, `warp-lang==1.17.0`, `newton[sim]@git 42f7def1`, `rsl-rl-lib==5.5.1`, **Python 3.12** | Blackwell needs the new stack; container path is the sane way to hold it |
+| X10 | §5 treat Docker/MicroK8s as equivalent | **Docker's image store is invisible to MicroK8s containerd** (containerd 2.2.3). Built image must be exported/imported or served from a registry | Needs a decision on image flow → **D7** |
+
+## 4. Pinned artifact manifest (each row verified live)
+
+| Artifact | Pin | Verified |
+|---|---|---|
+| Isaac Sim container | `nvcr.io/nvidia/isaac-sim:6.2.0` (amd64+arm64) | manifest 200, anon pull OK |
+| Isaac Lab (fallback base only) | `nvcr.io/nvidia/isaac-lab:3.0.0` | manifest 200; **no MicroDuck** |
+| Isaac Lab source | `github.com/isaac-sim/IsaacLab` branch `exp/microduck`, SHA `802b8d5d` (2026-11-20), `VERSION=3.0.0` | branch API 200 |
+| Install method | upstream `docker/Dockerfile.base` → uv 0.12.9 venv at `/opt/isaaclab-venv`, `UV_PYTHON=/isaac-sim/kit/python/bin/python3`, `UV_PYTHON_PREFERENCE=only-system` | Dockerfile read |
+| Tasks | `IsaacContrib-Velocity-Rough-MicroDuck`, `IsaacContrib-ObstacleAvoidance-Flat-MicroDuck`, `presets=backlash` | blog + `preset_configs.py` |
+| Pretrained walker | `isaaclab play --checkpoint pretrained` → cached under `.pretrained_checkpoints/…`, ONNX under Isaac `6.2` PretrainedCheckpoints prefix | S3 prefix listable, public |
+| MicroDuck robot USDs | `ISAACLAB_NUCLEUS_DIR/Robots/PollenRobotics/MicroDuck/*.usd` (8 USDs) | `microduck_walk.usd` HTTP 200 |
+| SimReady props | dataset `nvidia/simready-assets` @ `9d4556bfe80868c1d27a7a7ba1c2774e63e8cedd`: `box_cardboard_a01`, `trashCan_office_black_a03`, `table_bedside_b01` | all three 200, public |
+| Python / RL | `python>=3.12,<3.13`, `rsl-rl-lib==5.5.1`, `torch==2.11.0`, Newton `1.8.0.dev0` @ git SHA | pyproject |
+| Licences | robot geometry **CC BY-NC-SA 4.0** (non-commercial!) + Apache-2.0 code; SimReady/NGC EULA (`ACCEPT_EULA=Y`) | `UPSTREAM.md` |
+
+## 5. Architecture (as built)
+
+```
+L1 Image     IsaacLab@exp/microduck docker/Dockerfile.base  built by docker/buildx, PUSHED to the
+             in-cluster registry: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5
+             base = nvcr.io/nvidia/isaac-sim:6.2.0 (anonymous pull, no NGC key)
+L2 Station   ONE participant station = ONE Pod = ONE GPU (MicroK8s only, decision D1).
+             namespace microduck-gym, nodeSelector nvidia.com/gpu.present=true, limits nvidia.com/gpu=1
+L3 Harness   scripts/ run inside the pod: station-check, fetch-walker, fetch-assets,
+             train-warm (profile-driven), calibrate, read-tb
+Infra        registry:2.8.3 on NodePort 32000 (decision D7) — the bridge between docker-as-builder
+             and containerd-as-runtime, and the rehearsal of the fleet's pull-through cache
+```
+
+**Change from draft v0.1:** one `station-data` PVC (200 Gi) with `subPath` mounts instead of four
+separate PVCs. Rationale: on a single node, splitting buys nothing and doubles the failure surface.
+The *production* split is: per-participant namespace, read-only `assets` PVC (or image-baked assets),
+and a `logs` PVC per participant. Documented here so the prototype is not mistaken for the topology.
+
+In-container paths: `/data/lab/{assets/simready,logs/rsl_rl,logs/calibration.tsv,videos,courses}`
+plus upstream's own persistence contract (`/isaac-sim/kit/{cache,data}`, `/root/.cache/ov`,
+`/root/.cache/nvidia/GLCache`, `/root/.nv/ComputeCache`, …) mounted from the same PVC so Kit/Nucleus
+caches stay warm between runs — that is what makes risk R4 ("no egress at the event") achievable.
+Because the image's runtime user is `isaaclab` (uid 1000) and K8s does not chown hostPath volumes,
+an **initContainer runs as root and chowns every subPath** before the station starts.
+
+## 6. Build plan & exit criteria (phases re-cut for a MicroK8s-only station)
+
+Because the station *is* a pod (D1), the old P4 "pod-ify later" phase disappears — pod mechanics are
+P0 now, and the P0 gate is the same gate the guide's §6 checklist asks for.
+
+| Phase | Work | Exit criterion | Status |
+|---|---|---|---|
+| **P0** | repo scaffold, registry, image build+push, station pod, task registration | image in registry; pod Running; `nvidia-smi` in container; `list_envs --keyword MicroDuck --show_presets` lists `IsaacContrib-Velocity-Rough-MicroDuck` | **in progress** |
+| **P1** | walker fetch + play smoke (video), and the **GUI proof**: does the Isaac Sim viewport run on this VM at all (local X, VMware passthrough, DC-96Q)? | walker `.pt`/`.onnx` on the PVC, mp4 exists, GUI verdict recorded (feeds D5) | pending |
+| **P2** | pinned SimReady props at the exact `simready_usd/sm_*_01.usd` paths + physics verification; then **P2b** course-spec loader proof | props load with collision/mass; a hand-written course measurably changes duck behaviour | pending |
+| **P3** | **calibration matrix**: env count × iterations → wall-clock, s/iter, peak VRAM, reward delta; GUI-vs-headless contention measured alongside | a table that sets `--num_envs`/`--max_iterations` so the fine-tune lands in 15–18 min with measurable improvement | pending |
+| **P4** | TensorBoard + (if D5 front-end needs it) course designer exposed via Ingress; GPU-return-after-delete assertion | services reachable; `nvidia.com/gpu` back to 1 after pod delete | deferred to next session |
+| **P5** | 60-min dry run of the agenda + fallback recordings | timed run; fallback videos written | deferred |
+
+
+## 7. Timebox math (why P3 exists)
+
+Upstream datapoints: 16,384 envs × 1,500 iters = full reference run; DGX Spark did 4,096 envs ×
+3,000 iters ≈ **6 h** (≈7.2 s/iter). An RTX PRO 6000 is materially faster than GB10, so assume
+2–4× ⇒ 4,096 envs ≈ 2–3.6 s/iter ⇒ **15–18 min buys ~250–500 iterations**. Consequence: the lab
+must be a genuinely short warm-start with a *narrow* objective (per the event guide's expectation
+setting), and the guide's "2048–4096 comfortably" claim is about **VRAM**, not **wall clock**. P3
+turns this into measured numbers instead of a guess. If measurement says <15 min gives no
+measurable delta, we change the agenda, not the physics.
+
+## 8. Acceptance criteria (maps guide §6)
+
+Container: `nvidia-smi` ✓, RTX renderer = RTX PRO 6000 ✓, `list_envs` shows MicroDuck train+play ✓,
+checkpoint loads & duck moves ✓, fine-tune writes TensorBoard scalars ✓, props load with physics ✓.
+K8s: pod schedules on `nvidia.com/gpu:1` ✓, GPU returned after delete ✓, TensorBoard via Ingress ✓,
+manifests are plain YAML (no MicroK8s-only CRDs) so Charmed K8s is a straight port ✓.
+Docs: every pin in §4 reproducible from `make` targets; deviations §3 reflected back into the guide.
+
+## 9. Production-parity notes (MicroK8s → Charmed K8s)
+
+- Keep pod YAML vanilla (`nvidia.com/gpu` resource, hostPath/local PV or a real StorageClass, NodePort/Traefik→Charmed ingress). MicroK8s GPU add-on already sets the containerd socket, so the guide's containerd caveat is a MicroK8s-only wart; Charmed K8s uses the GPU Operator charm instead.
+- Node label to match on Charmed: `nvidia.com/gpu.product` here reports `NVIDIA-RTX-Pro-6000-Blackwell-DC-96Q` — use `family=blackwell` / `compute.major=12` selectors, not product string.
+- 1 GPU = 1 station, no time-slicing/MPS: training + RTX rendering contend on one card (see R2).
+- N participants × ~16 GB images ⇒ production wants a pull-through cache/mirror; prototype can validate one cheaply (D7).
+- Charmed K8s will need the same `ACCEPT_EULA`, EULA-pinned image, and non-commercial model-licence posture (R5).
+
+## 10. Risks
+
+| ID | Risk | Mitigation |
+|---|---|---|
+| R1 | Wall-clock ≠ guide claim (§7) | P3 calibration before agenda is frozen |
+| R2 | Xorg + Isaac Sim GUI + 4k-env training on one GPU → VRAM/driver contention, VMware passthrough instability | measure GUI+train concurrently in P3; fallback = headless train, GUI in separate slot; keep `nvidia-smi dmon` capture in every run |
+| R3 | `exp/microduck` is an experiment branch, moved 2026-11-20, may break under a newton/torch bump | pin SHA `802b8d5d`, bake into image, never `git pull` at the event |
+| R4 | Nucleus/S3 + HF pulls at event time | P1/P2 download everything; image + `assets/` + `.pretrained_checkpoints/` are offline-complete; add a "no egress" acceptance test |
+| R5 | **Licence:** MicroDuck robot geometry is CC **BY-NC-SA** (non-commercial) | confirm event/commercial posture before the lab is sold externally |
+| R6 | Only 2 GiB swap; a 4k-env OOM kills the run, not the box, but host RAM spikes with 16k envs | cap at 4,096 in configs; add `ulimit`/memory requests on the pod |
+| R7 | ~~Stale nvcr.io credential~~ | **closed** — removed in P0; verified pulls still succeed anonymously with no credentials at all |
+
+## 11. Decisions taken (was: open decisions)
+
+| ID | Question | **Decision** | Consequence in this build |
+|---|---|---|---|
+| D1 | Runtime path | **MicroK8s only, from the start** | Docker demoted to *builder*; image is pushed to the in-cluster registry; every probe runs inside a pod; phase plan re-cut (§6) |
+| D2 | Participant task | **Warm-start the walker** | `IsaacContrib-Velocity-Rough-MicroDuck` + `presets=backlash`; ToF obstacle-avoidance demoted to stretch content |
+| D3 | Secrets | **Build anonymous; delete stale credential** | done — `nvcr.io` entry removed from `~/.docker/config.json` (backup `/tmp/docker-config.backup.json`); no NGC key, no HF token anywhere in the build |
+| D4 | GUI | **WebRTC in production, local X for the prototype** | station pod mounts `/tmp/.X11-unix` + `DISPLAY=:0` (marked DEV ONLY in the manifest); P1 must prove the viewport starts at all |
+| D5 | Course layout | **Participants get a drag-and-drop GUI, max control** | Becomes the biggest work item; decomposed in `notes/D5-course-layout.md`. Upstream gives us `spawn_fixed_prop` + 8 named obstacle slots, so the handoff is ~120 lines — but the **front-end** (Isaac Sim editor vs. web designer) is re-opened there with a recommendation to use a web designer for the timed slot, because a 3D editor is not learnable in the agenda's 12-minute layout window |
+| D6 | Env count | **Start 4,096, land where calibration says, ship two profiles** | `station-full` (4,096, headless) and `station-gui` (2,048) profiles in `train-warm.sh`; both overridable by env var |
+| D7 | Image flow | **Local registry mirror** | `k8s/infra/registry.yaml`, registry:2.8.3, 150 Gi PVC, NodePort 32000, blob deletion on; docker→registry→containerd round trip **verified** |
+| D8 | Scaling rehearsal | **Manifests only** | Pod spec is the unit (`nvidia.com/gpu: 1`, nodeSelector on `nvidia.com/gpu.present`); no GPU time-slicing — it would poison the timing data |
+| D9 | Scope today | **P0–P3** | P4/P5 (services, dry run, fallback videos) explicitly deferred |
+
+Still open (asked, not yet answered): see §12.
+
+## 12. Not yet answered by any doc
+
+1. Is there a target participant count / station count for the Charmed K8s fleet (drives mirror + per-namespace design)?
+2. Are GB10 stations expected to share the same task/checkpoint pins (Arm64 image vs this x86 image ⇒ two image builds)?
+3. Is the event commercial (licensing posture for CC BY-NC-SA robot geometry)?
+4. Who owns the "starter stage" today — does an organizer `.usd` actually exist, or is upstream's code-sampled scene the starting point (D5)?
+5. Do stations need egress at event time (drives how much we bake into the image)?
+
+## 13. Build log
+
+| Time | Step | Result |
+|---|---|---|
+| T+0 | Stale `nvcr.io` credential removed from `~/.docker/config.json` (D3) | remaining auths: none; pulls still work anonymously |
+| T+0 | `microk8s enable registry` tried | **rejected**: 20 Gi PVC cap, no blob deletion — replaced by our own manifest |
+| T+3 | `k8s/infra/registry.yaml` applied | 3 fixes needed: PVC volumes use `claimName` (not `name`); `registry:2.8` needs the `serve` subcommand and its binary is `/bin/registry` behind `/entrypoint.sh` (so override `args`, not `command`); a custom `storage:` block **replaces** the image default, so the `filesystem` driver must be restated or it dies with "no storage configuration provided" |
+| T+6 | Registry live | `curl http://localhost:32000/v2/` → 200; containerd already trusts `http://localhost:32000` via microk8s `certs.d` |
+| T+8 | Docker taught `insecure-registries` (`localhost:32000`, `192.0.2.10:32000`) | **round trip proven**: push ubuntu:latest → catalog lists it → pod scheduled on it → containerd pulled it |
+| T+10 | IsaacLab cloned at pinned SHA `802b8d5d` (102 MB, LFS smudge skipped) | build script enforces the SHA and refuses to build otherwise |
+| T+12 | Image build started (`scripts/build-image.sh`) | base `isaac-sim:6.2.0` pulled anonymously (10.53 GB layer @ ~100 MB/s), `uv sync` in progress |

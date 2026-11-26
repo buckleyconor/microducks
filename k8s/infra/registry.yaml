@@ -1,0 +1,115 @@
+# Local in-cluster image registry (prototype decision D7).
+# Role: serve images this node builds (Isaac Lab + MicroDuck, ~50 GB) to MicroK8s
+# containerd, and rehearse the pull-through cache the production fleet will need.
+# MicroK8s already trusts http://localhost:32000 via
+#   /var/snap/microk8s/current/args/certs.d/localhost:32000/hosts.toml
+# NodePort 32000 matches the MicroK8s community `registry` addon so the certs.d
+# entry needs no change; on Charmed K8s the equivalent is a Harbor/Lighthouse
+# mirror plus containerd certs.d (or /etc/containerd/config.toml) on every worker.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: container-registry
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: registry-config
+  namespace: container-registry
+data:
+  config.yml: |
+    version: 0.1
+    log:
+      level: info
+    storage:
+      # The filesystem driver must be declared explicitly: any `storage:` section
+      # replaces the image default, and omitting the driver is a hard
+      # "no storage configuration provided" startup failure.
+      filesystem:
+        rootdirectory: /var/lib/registry
+      redirect:
+        disable: true          # registry streams blobs itself; no redirect URLs through the NodePort
+      # Blob deletion enabled so stale image builds can be reaped without wiping the PVC.
+      delete:
+        enabled: true
+        immutable: false
+    http:
+      addr: :5000
+      headers:
+        X-Content-Type-Options: [nosniff]
+    health:
+      storagedriver:
+        enabled: true
+        interval: 10s
+        threshold: 3
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: registry-storage
+  namespace: container-registry
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: microk8s-hostpath
+  resources:
+    requests:
+      # One built Isaac Lab image is ~50 GB unpacked; keep ~3 build generations.
+      storage: 150Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: registry
+  namespace: container-registry
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: registry}
+  template:
+    metadata:
+      labels: {app: registry}
+    spec:
+      containers:
+        - name: registry
+          image: registry:2.8.3
+          # Image ENTRYPOINT is /entrypoint.sh (the binary is /bin/registry, not /registry),
+          # and its default CMD is /etc/docker/registry/config.yml. Override args only so the
+          # entrypoint wrapper still runs; registry:2.8 needs the `serve` subcommand.
+          args: ["serve", "/etc/distribution/config.yml"]
+          ports: [{containerPort: 5000}]
+          env:
+            # Large single-GB layer pushes; registry default read buffer is fine but
+            # uploads must not be aborted while a 30 GB layer streams.
+            - name: REGISTRY_HTTP_DRAIN_TIMEOUT
+              value: "3600s"
+          volumeMounts:
+            - name: config
+              mountPath: /etc/distribution
+            - name: storage
+              mountPath: /var/lib/registry
+          readinessProbe:
+            httpGet: {path: /v2/, port: 5000}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /v2/, port: 5000}
+            initialDelaySeconds: 10
+      volumes:
+        - name: config
+          configMap: {name: registry-config}
+        - name: storage
+          persistentVolumeClaim: {claimName: registry-storage}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: registry
+  namespace: container-registry
+spec:
+  type: NodePort
+  selector: {app: registry}
+  ports:
+    - port: 5000
+      targetPort: 5000
+      nodePort: 32000

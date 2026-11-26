@@ -1,0 +1,8 @@
+# build trees and station data live outside the repo (/srv/microduck), never vendored
+/srv/
+vendor/
+*.log
+logs/
+__pycache__/
+*.pyc
+.DS_Store

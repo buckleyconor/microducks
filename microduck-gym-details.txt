@@ -1,0 +1,10 @@
+MicroDuck Gym
+
+DemoRoom - https://internal.example/demoroom/259e9215-a95a-4a07-94f6-9ca3f3d79865
+
+Blogs: 
+https://developer.nvidia.com/blog/using-ai-agents-to-teach-robots-like-microduck-to-walk-in-simulation
+https://blogs.nvidia.com/blog/developers-simulation-frontier-ai-agents/
+https://huggingface.co/blog/nvidia/microduck-obstacle-avoidance
+
+
