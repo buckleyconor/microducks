@@ -21,9 +21,9 @@ plus a MicroK8s pod so the design transfers to Charmed K8s.
 
 | Item | Value | vs guide §1 |
 |---|---|---|
-| GPU | `NVIDIA RTX Pro 6000 Blackwell DC-96Q`, 98,304 MiB, compute 12.0, PCI `0000:02:00.0` | DC edition, 96 GB (guide says Workstation Ed., 48 GB min) |
+| GPU | `NVIDIA RTX Pro 6000 Blackwell DC-96Q`, 98,304 MiB, compute 12.0, PCI `0000:02:00.0` — **vGPU**: Product Brand *NVIDIA RTX Virtual Workstation*, `GPU Virtualization Mode: VGPU`, host driver `nvidia-linux-grid-580` | DC edition, 96 GB; **not** a passthrough (see X1/X11) |
 | Driver | 580.178.04, open kernel module | guide tested 580.173.02 — newer same branch, OK |
-| Virtualisation | `systemd-detect-virt` = **vmware** (full-device DirectPath, not KVM/VFIO) | guide §4 assumes KVM/QEMU + VFIO |
+| Virtualisation | `systemd-detect-virt` = **vmware**, GPU delivered as a **GRID vGPU (`96Q` profile)** | guide §4 assumes KVM/QEMU + VFIO passthrough — wrong shape *and* insufficient (X11) |
 | CPU / RAM | 32 cores / 251 GiB / swap 2 GiB | exceeds minimums |
 | Disk | `/` 2.0 TiB, 1.8 TiB free (single partition, no separate NVMe) | exceeds ≥500 GB |
 | CUDA toolkit | `/usr/local/cuda-13.0` (nvcc not on PATH) | guide says 12.8+ — satisfied |
@@ -49,7 +49,8 @@ plus a MicroK8s pod so the design transfers to Charmed K8s.
 | X7 | Event guide "warm-start fine-tune the locomotion policy at an obstacle" | Upstream offers two *different* things: (a) `IsaacContrib-Velocity-Rough-MicroDuck` `presets=backlash` = warm-start **the walker**; (b) `IsaacContrib-ObstacleAvoidance-Flat-MicroDuck` = walker **frozen**, a new ToF nav policy trains from zero | Agenda content depends on which one → **D4** |
 | X8 | §Step 7–8 "organizer starter .usd, drag-and-place" | Upstream **samples obstacle layouts in code** at reset (`assets/simready` props + cones + primitives); there is no GUI→training scene handoff in the repo | Manual GUI layout is real new engineering, not a config toggle → **D5** |
 | X9 | §4 "CUDA 12.8+" | Branch pins `torch==2.11.0`, `warp-lang==1.17.0`, `newton[sim]@git 42f7def1`, `rsl-rl-lib==5.5.1`, **Python 3.12** | Blackwell needs the new stack; container path is the sane way to hold it |
-| X10 | §5 treat Docker/MicroK8s as equivalent | **Docker's image store is invisible to MicroK8s containerd** (containerd 2.2.3). Built image must be exported/imported or served from a registry | Needs a decision on image flow → **D7** |
+| X10 | §5 treat Docker/MicroK8s as equivalent | **Docker's image store is invisible to MicroK8s containerd** (containerd 2.2.3). Built image must be exported/imported or served from a registry | Needs a decision on image flow → resolved as D7 (local registry) |
+| X11 | §1/§4 "GPU **passed through** to the VM", checklist = IOMMU + `vfio-pci` | The GPU is a **GRID vGPU (`96Q`)**, and **CUDA memory pools are unsupported on it** (`cudaMallocAsync` → `cudaErrorNotSupported`). MicroDuck is mjwarp-only and mjwarp allocates inside CUDA graph capture ⇒ **the lab cannot run on this provisioning**. Full write-up: [`notes/BLOCKER-vgpu-mempool.md`](notes/BLOCKER-vgpu-mempool.md) | **BLOCKER for P1/P3.** Passing the guide's §4 checklist does not imply the lab runs — the checklist needs a mempool/CUDA-graph test added |
 
 ## 4. Pinned artifact manifest (each row verified live)
 
@@ -144,6 +145,7 @@ Docs: every pin in §4 reproducible from `make` targets; deviations §3 reflecte
 | R5 | **Licence:** MicroDuck robot geometry is CC **BY-NC-SA** (non-commercial) | confirm event/commercial posture before the lab is sold externally |
 | R6 | Only 2 GiB swap; a 4k-env OOM kills the run, not the box, but host RAM spikes with 16k envs | cap at 4,096 in configs; add `ulimit`/memory requests on the pod |
 | R7 | ~~Stale nvcr.io credential~~ | **closed** — removed in P0; verified pulls still succeed anonymously with no credentials at all |
+| **R8** | **vGPU provisioning blocks the physics engine entirely** (X11). If production GPUs are provisioned the same way, every participant pod fails at step 1 | Needs an infra decision: passthrough/full-GPU profile, or run P1/P3 on a GB10/cloud bare-metal instance. **Get written confirmation of production provisioning.** No code workaround exists among the ones we tested (backend switch, checkpoint swap, graph disable, UVM, allocator) |
 
 ## 11. Decisions taken (was: open decisions)
 
@@ -179,4 +181,10 @@ Still open (asked, not yet answered): see §12.
 | T+6 | Registry live | `curl http://localhost:32000/v2/` → 200; containerd already trusts `http://localhost:32000` via microk8s `certs.d` |
 | T+8 | Docker taught `insecure-registries` (`localhost:32000`, `192.0.2.10:32000`) | **round trip proven**: push ubuntu:latest → catalog lists it → pod scheduled on it → containerd pulled it |
 | T+10 | IsaacLab cloned at pinned SHA `802b8d5d` (102 MB, LFS smudge skipped) | build script enforces the SHA and refuses to build otherwise |
-| T+12 | Image build started (`scripts/build-image.sh`) | base `isaac-sim:6.2.0` pulled anonymously (10.53 GB layer @ ~100 MB/s), `uv sync` in progress |
+| T+12 | Image build started (`scripts/build-image.sh`) | base `isaac-sim:6.2.0` pulled anonymously (10.53 GB layer @ ~100 MB/s), `uv sync` completed |
+| T+55 | Image pushed; station pod applied | **manifest caught a real bug**: pod asked for tag `-802b8d5d` while the script produced `-802b8d5` → ErrImagePull. Fixed by making the *manifest* the single source of truth for the image ref (script now reads it), so they cannot drift |
+| T+70 | `make check` (P0 exit criteria) | **12 PASS / 0 FAIL** — torch 2.11.0+cu130 sees cc 12.0 / 95.5 GiB / 188 SMs; newton 1.8.0.dev0 imports; 21 MicroDuck tasks registered incl. both target tasks; all PVC subPaths writable by uid 1000 |
+| T+80 | P1 walker smoke, attempt 1 | failed on `ModuleNotFoundError: moviepy` — upstream ships no video backend and **no ffmpeg at all**. Fixed properly: rebuild with `--extra video` + `images/Dockerfile.station` overlay (ffmpeg, tmux, and an assertion that fails the *build* if the recording stack is missing) |
+| T+95 | P1 attempt 2 | walker **downloaded and loaded** (`IsaacContrib-Velocity-Rough-MicroDuck_backlash_newtonmjwarp_none_rsl_rl.pt`, 4.84 MB) and **ONNX exported** — then failed in Warp/mujoco_warp |
+| T+110 | Root-caused the Warp failure | **X11 / R8 blocker**: box is a GRID vGPU; `cudaMallocAsync` → `cudaErrorNotSupported`; allocations inside CUDA graph capture are illegal; mjwarp does exactly that. Proved standalone in Warp, and ruled out backend switch (task registers mjwarp only), other checkpoints (all MicroDuck walkers are newtonmjwarp), graph-disable, and UVM/device visibility |
+| T+125 | Image build reproducibility | `bash -x` traced a silent wrong-context bug: `$(dirname "$0")/..` was resolved *after* `cd` into the Isaac Lab tree (which also has `scripts/`), pointing the overlay build at the wrong context. Fixed with `BASH_SOURCE` resolved before any `cd`; `./scripts/build-image.sh` now exits 0 end-to-end and pushes `-r2` |

@@ -3,8 +3,10 @@
 
 ISAACLAB_SHA      ?= 802b8d5daa12b42c48ee205de506a07b08d412c1
 REGISTRY          ?= localhost:32000
-IMAGE_TAG         ?= 6.2.0-exp-microduck-$(shell printf '%.7s' $(ISAACLAB_SHA))
-IMAGE             := $(REGISTRY)/microduck-gym/isaaclab-microduck:$(IMAGE_TAG)
+# Read the image reference from the station manifest (single source of truth, same as
+# scripts/build-image.sh) so `make image` and `make station` can never disagree.
+STATION_MANIFEST  ?= k8s/station/station-pod.yaml
+IMAGE             := $(shell grep -oE 'image: [^ ]*isaaclab-microduck:[^ ]+' $(STATION_MANIFEST) | awk '{print $$2}' | sort -u)
 NS                ?= microduck-gym
 K                 := microk8s kubectl
 PROFILE           ?= station-full          # station-full = 4096 envs (D6); station-gui = concurrent GUI
@@ -27,7 +29,7 @@ registry:
 	@echo "registry: http://$(REGISTRY)/v2/_catalog"
 
 image:
-	ISAACLAB_SHA=$(ISAACLAB_SHA) REGISTRY=$(REGISTRY) ./scripts/build-image.sh
+	ISAACLAB_SHA=$(ISAACLAB_SHA) STATION_MANIFEST=$(STATION_MANIFEST) ./scripts/build-image.sh
 
 station:
 	$(K) apply -f k8s/station/station-pod.yaml
@@ -35,7 +37,7 @@ station:
 	@echo "station image: $(IMAGE)"
 
 check:
-	bash scripts/station-check.sh | $(K) -n $(NS) exec -i station -- bash -s
+	$(K) -n $(NS) exec station -- bash /data/lab-scripts/station-check.sh
 
 shell:
 	$(K) -n $(NS) exec -it station -- bash

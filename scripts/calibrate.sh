@@ -14,7 +14,8 @@ set -euo pipefail
 ENVS_LIST="${ENVS_LIST:-1024 2048 4096}"
 CALIB_ITERS="${CALIB_ITERS:-80}"                 # short probe per cell, not a real run
 BUDGET_SECONDS="${BUDGET_SECONDS:-1080}"          # 18 min of training inside the 20-min slot
-SCRIPT="$(cd "$(dirname "$0")" && pwd)/train-warm.sh"
+# BASH_SOURCE and resolve before any cd (same failure class as build-image.sh).
+SCRIPT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)/train-warm.sh"
 
 for n in $ENVS_LIST; do
   echo

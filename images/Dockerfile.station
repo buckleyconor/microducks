@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1
+# Station overlay: the last mile the upstream image deliberately leaves out.
+#
+# Why this exists: upstream's Dockerfile.base ships no video backend on purpose
+# ("users who enable video recording install MoviePy and its video backend explicitly")
+# and it even excludes imageio-ffmpeg from the venv. Measured on the station:
+#   isaaclab play --video newton_gl -> ModuleNotFoundError: No module named 'moviepy'
+#   ffmpeg                          -> MISSING
+# The lab needs recordings for validation playback and for the event guide's fallback
+# media, so the recording stack is baked in rather than installed at event time (risk R4:
+# no live egress on the day).
+#
+# Kept as a separate thin stage instead of forking the pinned upstream Dockerfile, so the
+# upstream tree at exp/microduck@802b8d5d stays byte-identical to what we cloned.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+USER root
+
+# ffmpeg is what moviepy shells out to; imageio-ffmpeg's bundled static binary is not in
+# the venv (upstream excludes it), so the system package is the honest choice.
+# Also installs the small CLI bits the TA workflow wants inside a station.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ffmpeg \
+      tmux \
+      less \
+      procps \
+      iputils-ping \
+ && rm -rf /var/lib/apt/lists/*
+
+# The video extra is declared in the build arg IMAGE_EXTRAS of the base stage; this assert
+# catches a rebuild that forgot it, which would otherwise resurface the same ModuleNotFound.
+RUN if ! python -c "import moviepy" >/dev/null 2>&1; then \
+      echo "FATAL: moviepy missing from the venv -- rebuild the base stage with --extra video" >&2; \
+      exit 1; \
+    fi; \
+    ffmpeg -version | head -1
+
+USER isaaclab
+WORKDIR /workspace/isaaclab
+CMD ["bash"]

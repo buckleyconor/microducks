@@ -52,7 +52,7 @@ spec:
   initContainers:
     # Writable-by-1000 setup for every subPath we mount into the station.
     - name: volume-init
-      image: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d
+      image: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d-r2
       command: ["/bin/bash", "-c"]
       args:
         - |
@@ -70,7 +70,7 @@ spec:
           mountPath: /initvol
   containers:
     - name: station
-      image: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d
+      image: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d-r2
       imagePullPolicy: IfNotPresent
       # Long-lived interactive station: participants' train/validate commands are execed in.
       command: ["sleep", "infinity"]
@@ -82,6 +82,9 @@ spec:
         # DEV ONLY (decision D4: local X for the prototype). In production this is removed
         # and Isaac Sim streams over WebRTC through the Ingress instead.
         - {name: DISPLAY, value: ":0"}
+        # Use the console session's own X authority rather than widening access with
+        # `xhost +local:` — the pod authenticates as the same user that owns :0.
+        - {name: XAUTHORITY, value: /run/user/1000/gdm/Xauthority}
       resources:
         limits:
           nvidia.com/gpu: 1        # one GPU per station, no time-slicing (decision D8)
@@ -109,6 +112,7 @@ spec:
         - {name: dshm, mountPath: /dev/shm}
         # --- DEV ONLY: local X display for the Isaac Sim GUI (decision D4) ---
         - {name: x11, mountPath: /tmp/.X11-unix}
+        - {name: xauth, mountPath: /run/user/1000/gdm/Xauthority, readOnly: true}
       tty: true
       stdin: true
   volumes:
@@ -120,3 +124,5 @@ spec:
       emptyDir: {medium: Memory, sizeLimit: 16Gi}
     - name: x11
       hostPath: {path: /tmp/.X11-unix, type: Directory}
+    - name: xauth
+      hostPath: {path: /run/user/1000/gdm/Xauthority, type: File}
