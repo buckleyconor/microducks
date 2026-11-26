@@ -50,6 +50,7 @@ plus a MicroK8s pod so the design transfers to Charmed K8s.
 | X8 | §Step 7–8 "organizer starter .usd, drag-and-place" | Upstream **samples obstacle layouts in code** at reset (`assets/simready` props + cones + primitives); there is no GUI→training scene handoff in the repo | Manual GUI layout is real new engineering, not a config toggle → **D5** |
 | X9 | §4 "CUDA 12.8+" | Branch pins `torch==2.11.0`, `warp-lang==1.17.0`, `newton[sim]@git 42f7def1`, `rsl-rl-lib==5.5.1`, **Python 3.12** | Blackwell needs the new stack; container path is the sane way to hold it |
 | X10 | §5 treat Docker/MicroK8s as equivalent | **Docker's image store is invisible to MicroK8s containerd** (containerd 2.2.3). Built image must be exported/imported or served from a registry | Needs a decision on image flow → resolved as D7 (local registry) |
+| X12 | §Step 7.2 "confirm each asset is USD with collision, mass, and friction configured" | On real SimReady packages, **collision and mass live only in the per-engine payload layers** (`payloads/instances_newton.usda` etc.). The root composition shows `collision=0` for all three curated props | Checklist run naively reports every asset as physics-less. Our verifier checks the **engine payload**, which is also why upstream spawns via `spawn_fixed_prop` instead of shipping prepared USDs |
 | X11 | §1/§4 "GPU **passed through** to the VM", checklist = IOMMU + `vfio-pci` | The GPU is a **GRID vGPU (`96Q`)**, and **CUDA memory pools are unsupported on it** (`cudaMallocAsync` → `cudaErrorNotSupported`). MicroDuck is mjwarp-only and mjwarp allocates inside CUDA graph capture ⇒ **the lab cannot run on this provisioning**. Full write-up: [`notes/BLOCKER-vgpu-mempool.md`](notes/BLOCKER-vgpu-mempool.md) | **BLOCKER for P1/P3.** Passing the guide's §4 checklist does not imply the lab runs — the checklist needs a mempool/CUDA-graph test added |
 
 ## 4. Pinned artifact manifest (each row verified live)
@@ -100,12 +101,16 @@ P0 now, and the P0 gate is the same gate the guide's §6 checklist asks for.
 
 | Phase | Work | Exit criterion | Status |
 |---|---|---|---|
-| **P0** | repo scaffold, registry, image build+push, station pod, task registration | image in registry; pod Running; `nvidia-smi` in container; `list_envs --keyword MicroDuck --show_presets` lists `IsaacContrib-Velocity-Rough-MicroDuck` | **in progress** |
-| **P1** | walker fetch + play smoke (video), and the **GUI proof**: does the Isaac Sim viewport run on this VM at all (local X, VMware passthrough, DC-96Q)? | walker `.pt`/`.onnx` on the PVC, mp4 exists, GUI verdict recorded (feeds D5) | pending |
-| **P2** | pinned SimReady props at the exact `simready_usd/sm_*_01.usd` paths + physics verification; then **P2b** course-spec loader proof | props load with collision/mass; a hand-written course measurably changes duck behaviour | pending |
-| **P3** | **calibration matrix**: env count × iterations → wall-clock, s/iter, peak VRAM, reward delta; GUI-vs-headless contention measured alongside | a table that sets `--num_envs`/`--max_iterations` so the fine-tune lands in 15–18 min with measurable improvement | pending |
+| **P0** | repo scaffold, registry, image build+push, station pod, task registration | image in registry; pod Running; `nvidia-smi` in container; `list_envs --keyword MicroDuck --show_presets` lists `IsaacContrib-Velocity-Rough-MicroDuck` | **DONE — 12 PASS / 0 FAIL** |
+| **P1** | walker fetch + play smoke (video), and the **GUI proof**: does the Isaac Sim viewport run on this VM at all (local X, VMware passthrough, DC-96Q)? | walker `.pt`/`.onnx` on the PVC, mp4 exists, GUI verdict recorded (feeds D5) | **BLOCKED** by X11/R8. Partially achieved: walker downloaded + loaded + **ONNX exported**; recording stack now baked into the image (`-r2`); no video, no GUI test, because physics cannot start |
+| **P2** | pinned SimReady props at the exact `simready_usd/sm_*_01.usd` paths + physics verification; then **P2b** course-spec loader proof | props load with collision/mass; a hand-written course measurably changes duck behaviour | **P2a DONE** (3/3 props at expected paths, collision+mass verified in the newton payload). **P2b blocked** — needs a running env |
+| **P3** | **calibration matrix**: env count × iterations → wall-clock, s/iter, peak VRAM, reward delta; GUI-vs-headless contention measured alongside | a table that sets `--num_envs`/`--max_iterations` so the fine-tune lands in 15–18 min with measurable improvement | **BLOCKED** by X11/R8 — harness ready (`make calibrate` writes `calibration.tsv` + extrapolation), needs a GPU that supports CUDA memory pools |
 | **P4** | TensorBoard + (if D5 front-end needs it) course designer exposed via Ingress; GPU-return-after-delete assertion | services reachable; `nvidia.com/gpu` back to 1 after pod delete | deferred to next session |
 | **P5** | 60-min dry run of the agenda + fallback recordings | timed run; fallback videos written | deferred |
+
+**D9 status:** P0 and P2a are complete; P1 and P3 are stopped by an infrastructure blocker, not by
+missing work — see [`notes/BLOCKER-vgpu-mempool.md`](notes/BLOCKER-vgpu-mempool.md) for the four
+options and what each costs.
 
 
 ## 7. Timebox math (why P3 exists)

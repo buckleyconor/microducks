@@ -12,7 +12,7 @@ K                 := microk8s kubectl
 PROFILE           ?= station-full          # station-full = 4096 envs (D6); station-gui = concurrent GUI
 ITERATIONS        ?= 500                    # overwritten by calibration results (P3)
 
-.PHONY: registry image station check shell tb train calibrate pvc-drop logs-delete help
+.PHONY: registry image station check shell tb train calibrate lint logs-delete help
 
 help:
 	@echo "make registry   deploy/refresh the in-cluster image registry (D7)"
@@ -50,3 +50,12 @@ calibrate:
 
 tb:
 	$(K) -n $(NS) port-forward pod/station 6006:6006
+
+# Cheap guard that already earned its keep: an unquoted multi-line comment inside
+# fetch-assets.sh reached the pod as shell syntax and only failed at run time, minutes
+# later, inside the container.
+lint:
+	@rc=0; for f in scripts/*.sh; do bash -n "$$f" || { echo "SYNTAX: $$f"; rc=1; }; done; \
+	 python3 -c "import yaml,sys,glob; [list(yaml.safe_load_all(open(p))) for p in glob.glob('k8s/**/*.yaml', recursive=True)]" \
+	   || { echo "YAML: bad manifest"; rc=1; }; \
+	 [ $$rc -eq 0 ] && echo "lint: scripts + manifests OK" || exit $$rc
