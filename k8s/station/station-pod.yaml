@@ -1,17 +1,19 @@
-# MicroDuck Gym station — one participant station = one GPU = one Pod.
+# MicroDuck Gym station — one participant station = one GPU = one replica.
 #
-# Prototype decision D1: MicroK8s is the only station runtime. The same Pod spec is
-# the production unit on Charmed K8s; only the StorageClass and the dev X11 hostPath
-# below change.
+# Prototype decision D1: MicroK8s is the only station runtime. The same spec is the production
+# unit on Charmed K8s; only the StorageClass and the dev X11 hostPath below change.
 #
-# Runtime user in the image is `isaaclab` (uid/gid 1000, Dockerfile.base:244) and HOME=/root,
-# so every persisted mount has to be writable by uid 1000. K8s does not chown hostPath
-# volumes for us, so an initContainer running as root does it once per Pod start.
+# Runtime user in the image is `isaaclab` (uid/gid 1000, Dockerfile.base:244) and HOME=/root, so
+# every persisted mount must be writable by uid 1000. K8s does not chown hostPath volumes for us,
+# so an initContainer running as root does it once per start.
 #
 # The cache paths below are upstream's own persistence contract
-# (IsaacLab docker/docker-compose.yaml x-default-isaac-lab-volumes). Mounting the same
-# set keeps Kit/Nucleus caches warm between runs, which is what makes risk R4
-# ("no egress at event time") achievable.
+# (IsaacLab docker/docker-compose.yaml x-default-isaac-lab-volumes). Mounting the same set keeps
+# Kit/Nucleus caches warm between runs, which is what makes risk R4 ("no egress at event time")
+# achievable.
+#
+# Deployment, not bare Pod: as a bare Pod, deleting it left nothing to recreate it (verified the
+# hard way). Recreate strategy because the PVC is RWO on a single node.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -30,11 +32,12 @@ spec:
   resources:
     requests:
       # Measured budget: Isaac Sim kit cache ~15 GB, Nucleus/asset cache 20-30 GB,
-      # SimReady props ~5 GB, checkpoints+logs+videos ~20 GB, headroom for 4,096-env runs.
+      # SimReady props ~0.4 GB (3 curated packages), checkpoints+logs+videos ~20 GB,
+      # plus headroom for repeated 4,096-env runs.
       storage: 200Gi
 ---
-apiVersion: v1
-kind: Pod
+apiVersion: apps/v1
+kind: Deployment
 metadata:
   name: station
   namespace: microduck-gym
@@ -42,87 +45,116 @@ metadata:
     app: microduck-station
     microduck.gym/role: station
 spec:
-  restartPolicy: Always
-  # Production: schedule stations only onto GPU workers. MicroK8s here already carries
-  # the same labels because the GPU Operator's node-feature-discovery publishes them.
-  nodeSelector:
-    nvidia.com/gpu.present: "true"
-  securityContext:
-    fsGroup: 1000
-  initContainers:
-    # Writable-by-1000 setup for every subPath we mount into the station.
-    - name: volume-init
-      image: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d-r2
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -euo pipefail
-          for d in lab kit-cache kit-data cache-ov cache-pip gl-cache compute-cache carb-logs bash-history; do
-            mkdir -p "/initvol/$d"
-            chown 1000:1000 "/initvol/$d"
-            chmod 0775 "/initvol/$d"
-          done
-          echo "volume ownership ready for uid 1000"
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: microduck-station
+  template:
+    metadata:
+      labels:
+        app: microduck-station
+        microduck.gym/role: station
+    spec:
+      restartPolicy: Always
+      # Production: schedule stations only onto GPU workers. This node already carries the
+      # label because the GPU Operator's node-feature-discovery publishes it.
+      nodeSelector:
+        nvidia.com/gpu.present: "true"
       securityContext:
-        runAsUser: 0
-      volumeMounts:
+        fsGroup: 1000
+      initContainers:
+        # Writable-by-1000 setup for every subPath mounted into the station.
+        - name: volume-init
+          image: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d-r2
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              for d in lab kit-cache kit-data cache-ov cache-pip gl-cache compute-cache carb-logs \
+                       bash-history pretrained-checkpoints isaaclab-logs assets-simready; do
+                mkdir -p "/initvol/$d"
+                chown 1000:1000 "/initvol/$d"
+                chmod 0775 "/initvol/$d"
+              done
+              echo "volume ownership ready for uid 1000"
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: station-data
+              mountPath: /initvol
+      containers:
+        - name: station
+          image: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d-r2
+          imagePullPolicy: IfNotPresent
+          # Long-lived interactive station: participant commands are execed in.
+          command: ["sleep", "infinity"]
+          # Readiness gate so `make station` / rollout status cannot race the container start
+          # and hand a TA an exec into a half-mounted filesystem.
+          readinessProbe:
+            exec:
+              command: ["/bin/test", "-d", "/workspace/isaaclab"]
+            periodSeconds: 10
+          env:
+            - {name: ACCEPT_EULA, value: "Y"}
+            - {name: OMNI_KIT_ACCEPT_EULA, value: "YES"}
+            - {name: ISAACSIM_PATH, value: "/workspace/isaaclab/_isaac_sim"}
+            - {name: ISAACLAB_PATH, value: "/workspace/isaaclab"}
+            # DEV ONLY (decision D4: local X for the prototype). Removed in production, where
+            # Isaac Sim streams over WebRTC through the Ingress instead.
+            - {name: DISPLAY, value: ":0"}
+            # Use the console session's own X authority rather than widening access with
+            # `xhost +local:` -- the container authenticates as the user who owns :0.
+            - {name: XAUTHORITY, value: /run/user/1000/gdm/Xauthority}
+          resources:
+            limits:
+              nvidia.com/gpu: 1        # one GPU per station, no time-slicing (decision D8)
+              memory: "48Gi"           # 4,096-env physics + rendering headroom; node has 251 GiB
+              cpu: "16"
+            requests:
+              nvidia.com/gpu: 1
+              memory: "16Gi"
+              cpu: "4"
+          volumeMounts:
+            # --- lab artifacts (checkpoints copy, monitors, videos, courses) ---
+            - {name: station-data, mountPath: /data/lab, subPath: lab}
+            # --- paths the TOOLS own. These must be on the PVC or the offline-readiness plan
+            #     (risk R4) silently fails: after the first pod restart the pretrained walker,
+            #     every training log and all 398 MB of props were gone, because Isaac Lab writes
+            #     them relative to its repo root inside the container layer. ---
+            # .pretrained_checkpoints: where `--checkpoint pretrained` caches walker .pt + ONNX
+            - {name: station-data, mountPath: /workspace/isaaclab/.pretrained_checkpoints, subPath: pretrained-checkpoints}
+            # logs/: rsl_rl writes logs/rsl_rl/<task>/<timestamp>/ (checkpoints, tb events)
+            - {name: station-data, mountPath: /workspace/isaaclab/logs, subPath: isaaclab-logs}
+            # assets/simready: SIMREADY_ASSET_ROOT in the microduck task is <repo>/assets/simready
+            - {name: station-data, mountPath: /workspace/isaaclab/assets/simready, subPath: assets-simready}
+            # --- upstream Isaac Sim / Kit persistence contract ---
+            - {name: station-data, mountPath: /isaac-sim/kit/cache, subPath: kit-cache}
+            - {name: station-data, mountPath: /isaac-sim/kit/data, subPath: kit-data}
+            - {name: station-data, mountPath: /root/.cache/ov, subPath: cache-ov}
+            - {name: station-data, mountPath: /root/.cache/pip, subPath: cache-pip}
+            - {name: station-data, mountPath: /root/.cache/nvidia/GLCache, subPath: gl-cache}
+            - {name: station-data, mountPath: /root/.nv/ComputeCache, subPath: compute-cache}
+            - {name: station-data, mountPath: /root/.nvidia-omniverse/logs, subPath: carb-logs}
+            - {name: station-data, mountPath: /root/.bash_history, subPath: bash-history}
+            # --- harness scripts, live from the repo (dev) ---
+            - {name: lab-scripts, mountPath: /data/lab-scripts, readOnly: true}
+            # --- RTX + 4,096 parallel envs want more than the default 64 MiB /dev/shm ---
+            - {name: dshm, mountPath: /dev/shm}
+            # --- DEV ONLY: local X display for the Isaac Sim GUI (decision D4) ---
+            - {name: x11, mountPath: /tmp/.X11-unix}
+            - {name: xauth, mountPath: /run/user/1000/gdm/Xauthority, readOnly: true}
+          tty: true
+          stdin: true
+      volumes:
         - name: station-data
-          mountPath: /initvol
-  containers:
-    - name: station
-      image: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d-r2
-      imagePullPolicy: IfNotPresent
-      # Long-lived interactive station: participants' train/validate commands are execed in.
-      command: ["sleep", "infinity"]
-      env:
-        - {name: ACCEPT_EULA, value: "Y"}
-        - {name: OMNI_KIT_ACCEPT_EULA, value: "YES"}
-        - {name: ISAACSIM_PATH, value: "/workspace/isaaclab/_isaac_sim"}
-        - {name: ISAACLAB_PATH, value: "/workspace/isaaclab"}
-        # DEV ONLY (decision D4: local X for the prototype). In production this is removed
-        # and Isaac Sim streams over WebRTC through the Ingress instead.
-        - {name: DISPLAY, value: ":0"}
-        # Use the console session's own X authority rather than widening access with
-        # `xhost +local:` — the pod authenticates as the same user that owns :0.
-        - {name: XAUTHORITY, value: /run/user/1000/gdm/Xauthority}
-      resources:
-        limits:
-          nvidia.com/gpu: 1        # one GPU per station, no time-slicing (decision D8)
-          memory: "48Gi"           # 4,096-env physics + rendering headroom; node has 251 GiB
-          cpu: "16"
-        requests:
-          nvidia.com/gpu: 1
-          memory: "16Gi"
-          cpu: "4"
-      volumeMounts:
-        # --- lab artifacts (workspace, props, checkpoints, logs, videos, courses) ---
-        - {name: station-data, mountPath: /data/lab, subPath: lab}
-        # --- upstream Isaac Sim/Kit persistence contract ---
-        - {name: station-data, mountPath: /isaac-sim/kit/cache, subPath: kit-cache}
-        - {name: station-data, mountPath: /isaac-sim/kit/data, subPath: kit-data}
-        - {name: station-data, mountPath: /root/.cache/ov, subPath: cache-ov}
-        - {name: station-data, mountPath: /root/.cache/pip, subPath: cache-pip}
-        - {name: station-data, mountPath: /root/.cache/nvidia/GLCache, subPath: gl-cache}
-        - {name: station-data, mountPath: /root/.nv/ComputeCache, subPath: compute-cache}
-        - {name: station-data, mountPath: /root/.nvidia-omniverse/logs, subPath: carb-logs}
-        - {name: station-data, mountPath: /root/.bash_history, subPath: bash-history}
-        # --- harness scripts, live from the repo (dev) ---
-        - {name: lab-scripts, mountPath: /data/lab-scripts, readOnly: true}
-        # --- RTX + 4,096 parallel envs want more than the default 64 MiB /dev/shm ---
-        - {name: dshm, mountPath: /dev/shm}
-        # --- DEV ONLY: local X display for the Isaac Sim GUI (decision D4) ---
-        - {name: x11, mountPath: /tmp/.X11-unix}
-        - {name: xauth, mountPath: /run/user/1000/gdm/Xauthority, readOnly: true}
-      tty: true
-      stdin: true
-  volumes:
-    - name: station-data
-      persistentVolumeClaim: {claimName: station-data}
-    - name: lab-scripts
-      hostPath: {path: /home/demouser/projects/microduck-gym/scripts, type: Directory}
-    - name: dshm
-      emptyDir: {medium: Memory, sizeLimit: 16Gi}
-    - name: x11
-      hostPath: {path: /tmp/.X11-unix, type: Directory}
-    - name: xauth
-      hostPath: {path: /run/user/1000/gdm/Xauthority, type: File}
+          persistentVolumeClaim: {claimName: station-data}
+        - name: lab-scripts
+          hostPath: {path: /home/demouser/projects/microduck-gym/scripts, type: Directory}
+        - name: dshm
+          emptyDir: {medium: Memory, sizeLimit: 16Gi}
+        - name: x11
+          hostPath: {path: /tmp/.X11-unix, type: Directory}
+        - name: xauth
+          hostPath: {path: /run/user/1000/gdm/Xauthority, type: File}

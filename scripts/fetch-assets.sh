@@ -6,7 +6,9 @@
 set -euo pipefail
 
 REVISION="${SIMREADY_REVISION:-9d4556bfe80868c1d27a7a7ba1c2774e63e8cedd}"
-DEST="${ASSET_DIR:-/data/lab/assets/simready}"
+# SIMREADY_ASSET_ROOT in isaaclab_tasks/contrib/microduck_obstacle is <repo>/assets/simready,
+# so the download target is the repo path (PVC-backed), not a scratch dir.
+DEST="${ASSET_DIR:-/workspace/isaaclab/assets/simready}"
 DATASET="nvidia/simready-assets"
 
 PROPS=(

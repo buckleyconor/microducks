@@ -63,6 +63,15 @@ for p in /isaac-sim/kit/cache /root/.cache/ov /root/.nv/ComputeCache; do
   touch "${p}/.w" 2>/dev/null && ok "writable: $p" || bad "not writable: $p"
 done
 
+head_ "7b. Tool-owned paths on the volume, not the container layer"
+echo "  (guards the silent version of this bug: a restart deletes the walker cache and every run log)"
+lab_dev=$(stat -c %d /data/lab)
+for p in /workspace/isaaclab/.pretrained_checkpoints /workspace/isaaclab/logs /workspace/isaaclab/assets/simready; do
+  if [ ! -d "$p" ]; then bad "missing: $p"; continue; fi
+  d=$(stat -c %d "$p" 2>/dev/null)
+  if [ "$d" = "$lab_dev" ]; then ok "on the station volume: $p"; else bad "CONTAINER LAYER (will be lost on restart): $p"; fi
+done
+
 head_ "8. Cache warmth / offline readiness (R4)"
 du -sh /root/.cache/ov /isaac-sim/kit/data 2>/dev/null | sed 's/^/  /' || true
 

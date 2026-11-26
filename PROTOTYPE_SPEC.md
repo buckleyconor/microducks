@@ -87,12 +87,21 @@ separate PVCs. Rationale: on a single node, splitting buys nothing and doubles t
 The *production* split is: per-participant namespace, read-only `assets` PVC (or image-baked assets),
 and a `logs` PVC per participant. Documented here so the prototype is not mistaken for the topology.
 
-In-container paths: `/data/lab/{assets/simready,logs/rsl_rl,logs/calibration.tsv,videos,courses}`
-plus upstream's own persistence contract (`/isaac-sim/kit/{cache,data}`, `/root/.cache/ov`,
-`/root/.cache/nvidia/GLCache`, `/root/.nv/ComputeCache`, …) mounted from the same PVC so Kit/Nucleus
-caches stay warm between runs — that is what makes risk R4 ("no egress at the event") achievable.
+In-container paths: `/data/lab/{logs/monitor,logs/calibration.tsv,videos,courses}` for our own
+artifacts, and — importantly — the paths **the tools own**, which are PVC-backed via `subPath`:
+`/workspace/isaaclab/.pretrained_checkpoints` (walker `.pt` + ONNX), `/workspace/isaaclab/logs`
+(rsl_rl runs + TensorBoard events), `/workspace/isaaclab/assets/simready` (props, because
+`SIMREADY_ASSET_ROOT` is `<repo>/assets/simready`), plus upstream's own persistence contract
+(`/isaac-sim/kit/{cache,data}`, `/root/.cache/ov`, `/root/.cache/nvidia/GLCache`,
+`/root/.nv/ComputeCache`, …). Mounting the upstream cache set is what keeps Kit/Nucleus warm
+between runs, which is how risk R4 ("no egress at the event") becomes achievable.
 Because the image's runtime user is `isaaclab` (uid 1000) and K8s does not chown hostPath volumes,
 an **initContainer runs as root and chowns every subPath** before the station starts.
+
+> Found the hard way: the first version mounted only `/data/lab`, so the walker checkpoint, every
+> training log and all 398 MB of props sat in the **container layer** and vanished on the first pod
+> restart (`0 .pt / 0 .onnx` after a rollout). Anything a tool writes must be mounted where the
+> tool writes it, not where we would prefer to look for it.
 
 ## 6. Build plan & exit criteria (phases re-cut for a MicroK8s-only station)
 
@@ -193,3 +202,7 @@ Still open (asked, not yet answered): see §12.
 | T+95 | P1 attempt 2 | walker **downloaded and loaded** (`IsaacContrib-Velocity-Rough-MicroDuck_backlash_newtonmjwarp_none_rsl_rl.pt`, 4.84 MB) and **ONNX exported** — then failed in Warp/mujoco_warp |
 | T+110 | Root-caused the Warp failure | **X11 / R8 blocker**: box is a GRID vGPU; `cudaMallocAsync` → `cudaErrorNotSupported`; allocations inside CUDA graph capture are illegal; mjwarp does exactly that. Proved standalone in Warp, and ruled out backend switch (task registers mjwarp only), other checkpoints (all MicroDuck walkers are newtonmjwarp), graph-disable, and UVM/device visibility |
 | T+125 | Image build reproducibility | `bash -x` traced a silent wrong-context bug: `$(dirname "$0")/..` was resolved *after* `cd` into the Isaac Lab tree (which also has `scripts/`), pointing the overlay build at the wrong context. Fixed with `BASH_SOURCE` resolved before any `cd`; `./scripts/build-image.sh` now exits 0 end-to-end and pushes `-r2` |
+| T+140 | P2a asset staging | 3/3 curated props downloaded and **present at the exact `simready_usd/sm_*_01.usd` paths upstream opens**. Physics check initially reported `collision=0` for all three — false alarm: collision + mass live only in the per-engine payload layers (`payloads/instances_newton.usda`), verified present (X12). Verifier corrected to check the engine payload |
+| T+150 | `make lint` added | An unquoted multi-line comment in `fetch-assets.sh` reached the container as shell syntax and failed minutes later; `bash -n` + manifest YAML parse now gate this (all 7 scripts + manifests pass) |
+| T+155 | Station converted Pod → **Deployment** | As a bare Pod, deleting it left **nothing to recreate it** (hit for real). Now `Deployment` + `Recreate` (RWO PVC) + a readiness gate, so a dead station self-heals — which is what production needs anyway |
+| T+162 | Station on `-r2`, persistence audit | `ffmpeg 6.1.1` + `moviepy 1.0.3` confirmed baked in. But the audit exposed that the walker cache, `logs/` and the SimReady asset root were **container-local**: all three are now PVC `subPath` mounts, and the 337 MB of props were relocated to `/workspace/isaaclab/assets/simready` (the path `SIMREADY_ASSET_ROOT` actually uses) |

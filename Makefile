@@ -33,23 +33,23 @@ image:
 
 station:
 	$(K) apply -f k8s/station/station-pod.yaml
-	$(K) -n $(NS) wait --for=condition=Ready pod/station --timeout=600s
+	$(K) -n $(NS) rollout status deploy/station --timeout=900s
 	@echo "station image: $(IMAGE)"
 
 check:
-	$(K) -n $(NS) exec station -- bash /data/lab-scripts/station-check.sh
+	$(K) -n $(NS) exec deploy/station -- bash /data/lab-scripts/station-check.sh
 
 shell:
-	$(K) -n $(NS) exec -it station -- bash
+	$(K) -n $(NS) exec -it deploy/station -- bash
 
 train:
-	$(K) -n $(NS) exec -it station -- bash /data/lab-scripts/train-warm.sh $(PROFILE) $(ITERATIONS)
+	$(K) -n $(NS) exec -it deploy/station -- bash /data/lab-scripts/train-warm.sh $(PROFILE) $(ITERATIONS)
 
 calibrate:
-	$(K) -n $(NS) exec -it station -- bash /data/lab-scripts/calibrate.sh
+	$(K) -n $(NS) exec -it deploy/station -- bash /data/lab-scripts/calibrate.sh
 
 tb:
-	$(K) -n $(NS) port-forward pod/station 6006:6006
+	$(K) -n $(NS) port-forward deploy/station 6006:6006
 
 # Cheap guard that already earned its keep: an unquoted multi-line comment inside
 # fetch-assets.sh reached the pod as shell syntax and only failed at run time, minutes

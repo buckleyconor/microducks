@@ -30,7 +30,9 @@ SEED="${SEED:-42}"
 # Warm-start source: the pretrained walker fetched by fetch-walker.sh (P1). rsl_rl loads
 # actor/critic + observation normaliser state from this .pt, which is what makes this a
 # warm start rather than a fresh run (guide §Step 10.2).
-RUN_ROOT="${RUN_ROOT:-/data/lab/logs/rsl_rl}"
+# rsl_rl writes logs/rsl_rl/<task>/<timestamp>/ relative to the repo root -- that path
+# is PVC-backed via the station Deployment, so runs survive a restart and TensorBoard can read them.
+RUN_ROOT="${RUN_ROOT:-/workspace/isaaclab/logs/rsl_rl}"
 CKPT="${CKPT:-$(ls -1t ${RUN_ROOT}/*/*/model_*.pt 2>/dev/null | head -1 || true)}"
 if [ -z "${CKPT}" ]; then
   CKPT="${PRETRAINED_CKPT:-}"     # fall back to the shipped pretrained walker

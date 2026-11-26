@@ -53,7 +53,7 @@ def load(run: Path) -> dict[str, list[tuple[int, float]]]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("run_dir", nargs="?", default="/data/lab/logs/rsl_rl")
+    ap.add_argument("run_dir", nargs="?", default="/workspace/isaaclab/logs/rsl_rl")
     ap.add_argument("--last", type=int, default=6, help="print N points (first, then last N)")
     args = ap.parse_args()
 
