@@ -27,9 +27,12 @@ import random
 
 import torch
 
+from isaaclab.envs import mdp as env_mdp
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import RewardTermCfg as RewTerm
+from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
+from isaaclab.sensors import ContactSensorCfg
 from isaaclab.utils import configclass
 from isaaclab.utils import math as math_utils
 
@@ -42,6 +45,7 @@ from isaaclab_tasks.contrib.microduck_obstacle.mdp.commands import (
 from isaaclab_tasks.contrib.microduck_obstacle.mdp.events import OBSTACLE_CELLS
 from isaaclab_tasks.contrib.microduck_obstacle.obstacle_avoidance_env_cfg import (
     MicroDuckObstacleAvoidanceEnvCfg,
+    MicroDuckObstacleSceneCfg,
 )
 
 from microduck_gym import corridor
@@ -241,11 +245,34 @@ class CorridorNavigationCommandCfg(MicroDuckNavigationCommandCfg):
 
 
 @configclass
+class CorridorSceneCfg(MicroDuckObstacleSceneCfg):
+    """Adds a wall-only contact sensor.
+
+    Declared as a field rather than assigned in `__post_init__`: these configs are dataclasses, and
+    an attribute the class never declared is not guaranteed to survive the scene's own handling of
+    its cfg -- the failure would surface as a sensor that silently does not exist at first reset.
+    """
+
+    wall_contacts: ContactSensorCfg = ContactSensorCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/Geometry/trunk_base(/.*)?",
+        filter_prim_paths_expr=["{ENV_REGEX_NS}/wall_left", "{ENV_REGEX_NS}/wall_right"],
+        history_length=4,
+        update_period=0.005,
+    )
+
+
+@configclass
 class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
     """The event's environment: same duck, same sensors, a lane instead of a field."""
 
     def __post_init__(self):
         super().__post_init__()
+
+        # Re-class the scene rather than replacing it: copy every field the parents already tuned
+        # (robot cfg, terrain, contacts) into the subclass that declares wall_contacts. Constructing
+        # a fresh scene here would silently undo whatever the upstream __post_init__ did to it.
+        scene_fields = {f.name: getattr(self.scene, f.name) for f in dataclasses.fields(self.scene)}
+        self.scene = CorridorSceneCfg(**scene_fields)
 
         # 1. The lane. Same two cuboids upstream spawns, re-sized and re-placed; their long axis
         #    becomes X and they run the full 5.0 m. Heights come from corridor.py so the designer
@@ -316,10 +343,31 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
             params={"safety_distance": 0.15, "time_horizon": 2.0, "commanded_risk_weight": 1.0},
         )
 
-        # 6. Ends: arrived (upstream's goal arrival term keeps the credit), collided, fell over, or
-        #    leaked out of a lane that is supposed to have walls.
+        # 6. Ends: arrived (upstream's goal arrival term keeps the credit), collided with a PROP,
+        #    fell over, or leaked out of a lane that is supposed to have walls.
+        #
+        #    Walls are a PENALTY, not a termination -- agreed after the first 250-iteration lane run
+        #    came back with goal_arrival at 0.09 (the field policy sat at 1.25) and failure at -0.51.
+        #    The upstream collision sensor filters all eight names, so the walls come out of it and
+        #    into their own sensor; the termination keeps the obstacle-only view. A lane where any
+        #    graze ends the episode teaches fear, and a scared duck never arrives.
+        wall_exprs = [e for e in self.scene.obstacle_contacts.filter_prim_paths_expr if "wall" in e]
+        self.scene.obstacle_contacts.filter_prim_paths_expr = [
+            e for e in self.scene.obstacle_contacts.filter_prim_paths_expr if "wall" not in e
+        ]
+        self.scene.wall_contacts.filter_prim_paths_expr = wall_exprs
+
         self.terminations.field_boundary = DoneTerm(func=lane_exit, time_out=True)
         self.terminations.obstacle_collision = DoneTerm(func=mdp.obstacle_collision)
+        # contact_forces returns newtons above the threshold, undt-cancelled: weight -2.0 makes a
+        # sustained 10 N scrape cost about 20 per second of contact, which is loud next to progress
+        # but is not the -30 cliff a collision carries. Read it back with tb-terms.py after a run
+        # rather than trusting that arithmetic.
+        self.rewards.wall_touch = RewTerm(
+            func=env_mdp.contact_forces,
+            weight=-2.0,
+            params={"threshold": 1.0, "sensor_cfg": SceneEntityCfg("wall_contacts")},
+        )
 
         # 7. The lane is 1.2 m wide, so 14 m of env spacing is generous; keep it, because the props
         #    parked outside the lane still belong to an env and envs must not share geometry.
