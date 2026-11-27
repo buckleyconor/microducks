@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Train the corridor policy.   ./scripts/corridor-train.sh [profile] [iterations]
+#
+# Two things here that a normal run does not need:
+#   PYTHONPATH=/data/lab-tasks  -- makes tasks/sitecustomize.py visible, which is what registers
+#                                  the task id, so the upstream tree stays untouched.
+#   CORRIDOR_FIXED / CORRIDOR_SEED -- replay one exact course instead of re-rolling per reset.
+#     A scored run wants FIXED=1: two checkpoints graded on literally the same lane, or the
+#     comparison is between courses rather than between policies.
+#
+# Everything else -- monitor dir, calibration row, checkpoint precedence, VRAM peak -- is
+# train-warm.sh, which already knows how to find the walker and how not to lie about startup time.
+#
+#   ./scripts/corridor-train.sh station-gui 200                      # tune
+#   CORRIDOR_FIXED=1 CORRIDOR_SEED=7 ./scripts/corridor-train.sh station-full 150   # score
+set -euo pipefail
+
+NS=microduck-gym
+PROFILE="${1:-station-gui}"
+ITERS="${2:-100}"
+
+microk8s kubectl -n "$NS" exec deploy/station -- env \
+  PROFILE="$PROFILE" ITERS="$ITERS" \
+  CKPT="${CKPT:-none}" \
+  CORRIDOR_FIXED="${CORRIDOR_FIXED:-0}" \
+  CORRIDOR_SEED="${CORRIDOR_SEED:-0}" \
+  bash -lc '
+    cd /workspace/isaaclab
+    PYTHONPATH=/data/lab-tasks \
+    TASK=IsaacContrib-Corridor-MicroDuck \
+    CKPT="$CKPT" \
+    bash /data/lab-scripts/train-warm.sh "$PROFILE" "$ITERS"
+  '

@@ -1,0 +1,310 @@
+"""Corridor task: a fixed 5.0 x 1.2 m lane, A to B, props re-rolled inside the validated space.
+
+Registered as ``IsaacContrib-Corridor-MicroDuck``. Nothing here forks the upstream tree: the scene,
+sensors, frozen walker, observations and the PPO runner all come from
+``isaaclab_tasks.contrib.microduck_obstacle``. What changes is *where things sit* and *what counts as
+finishing*, which is exactly the part the event was always going to be about.
+
+Read the upstream config before changing anything here
+(`source/isaaclab_tasks/isaaclab_tasks/contrib/microduck_obstacle/obstacle_avoidance_env_cfg.py`).
+The parts that are load-bearing and easy to break:
+
+* The scene has eight rigid objects named by ``OBSTACLE_CELLS`` (six props plus ``wall_left`` and
+  ``wall_right``). The contact sensor, the ToF ray targets and the critic's clearance observation are
+  all generated from those names, so the corridor keeps all eight and re-purposes them rather than
+  adding or renaming any.
+* ``reset_obstacle_field`` is replaced, not tuned: its layout families are origin-relative rings and
+  rows, and a lane is neither. Positions here come from `corridor.validate`, so every reset the
+  simulator builds is one the participant's designer would have approved.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+import os
+import random
+
+import torch
+
+from isaaclab.managers import EventTermCfg as EventTerm
+from isaaclab.managers import RewardTermCfg as RewTerm
+from isaaclab.managers import TerminationTermCfg as DoneTerm
+from isaaclab.utils import configclass
+from isaaclab.utils import math as math_utils
+
+from isaaclab_tasks.contrib.microduck_obstacle import mdp
+from isaaclab_tasks.contrib.microduck_obstacle.mdp import geometry as navigation
+from isaaclab_tasks.contrib.microduck_obstacle.mdp.commands import (
+    MicroDuckNavigationCommand,
+    MicroDuckNavigationCommandCfg,
+)
+from isaaclab_tasks.contrib.microduck_obstacle.mdp.events import OBSTACLE_CELLS
+from isaaclab_tasks.contrib.microduck_obstacle.obstacle_avoidance_env_cfg import (
+    MicroDuckObstacleAvoidanceEnvCfg,
+)
+
+from microduck_gym import corridor
+from microduck_gym.corridor import FINISH, HALF_L, HALF_W, LANE_LENGTH
+
+WALL_Y = HALF_W + 0.06
+"""Centre of a lane wall [m]; the 0.12 m thick wall's inner face lands exactly on the lane edge."""
+
+PROP_SLOTS = ("obstacle", "crate", "tall_box", "low_block", "cylinder", "thin_post")
+"""The six interchangeable objects. Names are fixed by upstream; only their contents vary."""
+
+PARK_X = -(HALF_L + 1.0)
+"""Unused props go here, outside the lane behind the start line where the duck cannot reach them."""
+
+# Which upstream prop asset stands in each slot. Upstream's names are geometry-flavoured
+# ("cylinder" is the bedside table); this map is the only place that has to know.
+SLOT_ASSET_FOOTPRINT = {
+    "obstacle": ("cardboard_box", 0.12),
+    "crate": ("cardboard_box", 0.0),
+    "tall_box": ("trash_can", 0.06),
+    "low_block": ("trash_can", 0.0),
+    "cylinder": ("bedside_table", 0.0),
+    "thin_post": ("traffic_cone", 0.0),
+}
+
+
+def _draw_course(rng: random.Random, num_props: int, clearance: float):
+    """One participant-shaped course: `num_props` props, every candidate rejected by the validator.
+
+    Rejection sampling on CPU, per env. The lane is small and the props are few, so a full
+    flood-fill per candidate costs well under a millisecond and this runs at reset, not per step.
+    """
+    slots = list(PROP_SLOTS)
+    rng.shuffle(slots)
+    placements = []
+    attempts = 0
+    while len(placements) < num_props and attempts < 400:
+        attempts += 1
+        slot = slots[len(placements) % len(slots)]
+        prop, _ = SLOT_ASSET_FOOTPRINT[slot]
+        cand = {
+            "prop": prop,
+            "x": rng.uniform(-HALF_L + 0.8, HALF_L - 0.6),
+            "y": rng.uniform(-HALF_W + 0.1, HALF_W - 0.1),
+            "yaw_deg": rng.choice((0.0, 45.0, 90.0, 135.0)),
+        }
+        if corridor.validate(placements + [cand], clearance)["ok"]:
+            placements.append(cand)
+    course = {}
+    for i, cand in enumerate(placements):
+        course[slots[i]] = cand
+    for name in PROP_SLOTS:
+        course.setdefault(name, {"prop": None, "x": PARK_X, "y": 0.0, "yaw_deg": 0.0})
+    return course
+
+
+def reset_corridor_field(
+    env,
+    env_ids,
+    num_props: tuple[int, int] = (3, 5),
+    clearance: float = corridor.DUCK_CLEARANCE,
+    fixed: bool = False,
+    seed: int = 0,
+):
+    """Re-roll the lane on every reset, or replay one fixed course.
+
+    ``fixed=False`` (training, per D10/D11): a fresh validated course per env per reset, so the
+    policy cannot memorise a layout. ``fixed=True`` (evaluation): every env's course is a pure
+    function of ``seed`` and the env index, so a leaderboard run is repeatable to the metre and two
+    checkpoints can be scored on literally the same lane.
+    """
+    ids = env_ids if torch.is_tensor(env_ids) else torch.arange(env.num_envs, device=env.device)
+    ids = ids.tolist()
+    device = env.device
+    poses = {name: torch.zeros(len(ids), 3, device=device) for name in OBSTACLE_CELLS}
+
+    for row, env_index in enumerate(ids):
+        rng = random.Random(seed * 1_000_003 + env_index) if fixed else random.Random()
+        course = _draw_course(rng, rng.randint(*num_props), clearance)
+        for name in OBSTACLE_CELLS:
+            if name in ("wall_left", "wall_right"):
+                continue
+            p = course[name]
+            poses[name][row] = torch.tensor([p["x"], p["y"], math.radians(p["yaw_deg"])], device=device)
+        env.microduck_front_obstacle_index[env_index] = 0
+
+    # Walls are the lane. They are the same primitives upstream already spawns, so the contact
+    # sensor and the ToF ray targets pick them up for free -- which is the point: the duck has to
+    # treat a wall as an obstacle, and the only way to teach that is to not exempt them.
+    for name, sign in (("wall_left", -1.0), ("wall_right", 1.0)):
+        poses[name][:, 0] = 0.0
+        poses[name][:, 1] = sign * WALL_Y
+        poses[name][:, 2] = 0.0
+
+    for name in OBSTACLE_CELLS:
+        asset = env.scene[name]
+        root_state = asset.data.default_root_state.torch[ids].clone()
+        root_state[:, :3] += env.scene.env_origins[ids]
+        yaw = poses[name][:, 2]
+        root_state[:, 0] += poses[name][:, 0]
+        root_state[:, 1] += poses[name][:, 1]
+        root_state[:, 3:7] = math_utils.quat_from_euler_xyz(
+            torch.zeros_like(yaw), torch.zeros_like(yaw), yaw
+        )
+        root_state[:, 7:] = 0.0
+        asset.write_root_pose_to_sim_index(root_pose=root_state[:, :7], env_ids=ids)
+        asset.write_root_velocity_to_sim_index(root_velocity=root_state[:, 7:], env_ids=ids)
+
+
+def lane_exit(env, margin: float = 0.25) -> torch.Tensor:
+    """Episode ends if the duck ever leaves the lane.
+
+    With hard walls this should be unreachable, and it stays because a termination that cannot fire
+    is a cheap assertion that the walls are actually there. If it ever ends an episode, the walls
+    leaked and the number in the results table is a lie.
+    """
+    relative = env.scene["robot"].data.root_link_pos_w.torch[:, :2] - env.scene.env_origins[:, :2]
+    return (relative[:, 1].abs() > HALF_W + margin) | (relative[:, 0].abs() > HALF_L + margin)
+
+
+def corridor_progress(env) -> torch.Tensor:
+    """Metres travelled down the lane, normalised.
+
+    Upstream's `navigation_progress` rewards closing distance on a destination it samples from a
+    layout convention. In a lane the thing being earned is metres along +X, and the number shown on
+    stage has to be the one the duck is actually chasing.
+    """
+    robot_x = (env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]) + HALF_L
+    return robot_x.clamp(0.0, LANE_LENGTH) / LANE_LENGTH
+
+
+class CorridorNavigationCommand(MicroDuckNavigationCommand):
+    """Destination is the finish line, not a point sampled from a layout family.
+
+    Upstream picks goals forward of the robot and then redirects them by layout (ring aims at the
+    `obstacle` prop, barrier/blocked/corner aim at the front obstacle, slalom sidesteps the last
+    one). Left alone, a corridor episode would be rewarded for arriving wherever that machinery
+    happened to point -- and with `microduck_obstacle_layout` left at zero, "wherever" is the ring
+    branch aiming at a prop. So the superclass runs (it owns `destination_speed` and the
+    reached-flag bookkeeping) and its chosen point is overwritten with B.
+    """
+
+    def _sample_destinations(self, fresh: torch.Tensor) -> None:
+        super()._sample_destinations(fresh)
+        origin = self._env.scene.env_origins[fresh]
+        self.destination_w[fresh, 0] = origin[:, 0] + FINISH[0]
+        self.destination_w[fresh, 1] = origin[:, 1] + FINISH[1]
+        self.destination_w[fresh, 2] = 0.0
+
+
+@configclass
+class CorridorNavigationCommandCfg(MicroDuckNavigationCommandCfg):
+    class_type: type = CorridorNavigationCommand
+
+
+@configclass
+class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
+    """The event's environment: same duck, same sensors, a lane instead of a field."""
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        # 1. The lane. Same two cuboids upstream spawns, re-sized and re-placed; their long axis
+        #    becomes X and they run the full 5.0 m. Heights come from corridor.py so the designer
+        #    and the simulator draw the same wall.
+        for name, sign in (("wall_left", -1.0), ("wall_right", 1.0)):
+            wall = getattr(self.scene, name)
+            wall.spawn.size = (LANE_LENGTH + 0.12, 0.12, corridor.WALL_HEIGHT)
+            wall.init_state.pos = (0.0, sign * WALL_Y, corridor.WALL_HEIGHT / 2.0)
+            self.obstacle_footprints[name] = navigation.ObstacleFootprintCfg(
+                size=(LANE_LENGTH + 0.12, 0.12)
+            )
+
+        # 2. Props sit in the lane, and only where the validator says a duck still gets through.
+        self.events.obstacle_field = EventTerm(
+            func=reset_corridor_field,
+            mode="reset",
+            params={
+                "num_props": (3, 5),
+                "clearance": corridor.DUCK_CLEARANCE,
+                # Side channel on purpose: the train CLI has no route to an event term's params that
+                # is not `presets=`, and a scored run must be able to replay one exact course.
+                "fixed": os.environ.get("CORRIDOR_FIXED", "0") == "1",
+                "seed": int(os.environ.get("CORRIDOR_SEED", "0")),
+            },
+        )
+
+        # 3. Start on the line, facing down the lane. Upstream's reset scatters yaw over +-pi, which
+        #    in a 1.2 m lane means half the episodes start by spending five seconds turning around.
+        self.events.reset_base.params["pose_range"] = {
+            "x": (-HALF_L + 0.20, -HALF_L + 0.35),
+            "y": (-0.10, 0.10),
+            "z": (-0.005, 0.005),
+            "yaw": (-0.15, 0.15),
+        }
+
+        # 4a. Every env runs the lane. Upstream keeps 10% standing envs and 15% turning-in-place
+        #     envs, which is sensible in an open field and pure waste in a corridor.
+        old = self.commands.base_velocity
+        fields = {f.name: getattr(old, f.name) for f in dataclasses.fields(old)}
+        fields.update(
+            {
+                "class_type": CorridorNavigationCommand,
+                "destination_distance": LANE_LENGTH,
+                "rel_standing_envs": 0.0,
+                "rel_turn_in_place_envs": 0.0,
+                "rel_forward_envs": 1.0,
+                "rel_destination_envs": 1.0,
+            }
+        )
+        self.commands.base_velocity = CorridorNavigationCommandCfg(**fields)
+
+        # 4. Finish at the far line. 5.0 m at the walker's ~0.2 m/s is ~25 s, so upstream's 20 s
+        #    episode could not be finished by a correct policy. That is the difference between a
+        #    slow duck and an impossible one.
+        self.episode_length_s = 30.0
+
+        # 5. Reward: metres along the lane, arrival, and the cost of touching anything.
+        self.rewards.progress = RewTerm(func=corridor_progress, weight=5.0)
+        self.rewards.ungated_progress = None
+        self.rewards.command_tracking = RewTerm(func=mdp.navigation_velocity_tracking, weight=1.0)
+        self.rewards.yaw_tracking = RewTerm(func=mdp.navigation_yaw_tracking, weight=0.0)
+        # Upstream's bypass term credits getting around *the layout's front obstacle*; the lane has
+        # no such thing, so it is switched off rather than repurposed into something undefined.
+        self.rewards.barrier_bypass = None
+        self.rewards.approach = RewTerm(
+            func=mdp.obstacle_approach_risk,
+            weight=-4.0,
+            params={"safety_distance": 0.15, "time_horizon": 2.0, "commanded_risk_weight": 1.0},
+        )
+
+        # 6. Ends: arrived (upstream's goal arrival term keeps the credit), collided, fell over, or
+        #    leaked out of a lane that is supposed to have walls.
+        self.terminations.field_boundary = DoneTerm(func=lane_exit, time_out=True)
+        self.terminations.obstacle_collision = DoneTerm(func=mdp.obstacle_collision)
+
+        # 7. The lane is 1.2 m wide, so 14 m of env spacing is generous; keep it, because the props
+        #    parked outside the lane still belong to an env and envs must not share geometry.
+        self.scene.env_spacing = 14.0
+
+    def play_mode(self):
+        """One fixed course, so what you watch is what the leaderboard scored."""
+        super().play_mode()
+        self.events.obstacle_field.params.update(fixed=True, num_props=(4, 4))
+
+
+def register():
+    """Add the corridor to the gym registry. Idempotent, because the CLI may import twice."""
+    import gymnasium as gym
+
+    if "IsaacContrib-Corridor-MicroDuck" not in gym.registry:
+        gym.register(
+            id="IsaacContrib-Corridor-MicroDuck",
+            entry_point="isaaclab.envs:ManagerBasedRLEnv",
+            disable_env_checker=True,
+            kwargs={
+                "env_cfg_entry_point": f"{__name__}:MicroDuckCorridorEnvCfg",
+                "rsl_rl_cfg_entry_point": (
+                    "isaaclab_tasks.contrib.microduck_obstacle.agents.rsl_rl_ppo_cfg:"
+                    "MicroDuckObstacleAvoidancePPORunnerCfg"
+                ),
+            },
+        )
+
+
+register()

@@ -148,6 +148,10 @@ spec:
             - {name: station-data, mountPath: /root/.bash_history, subPath: bash-history}
             # --- harness scripts, live from the repo (dev) ---
             - {name: lab-scripts, mountPath: /data/lab-scripts, readOnly: true}
+            # --- our task code (the corridor). Live from the repo for the same reason; the unit of
+            #     iteration here is a two-line edit and a 2-iteration smoke run, not an image build.
+            #     tasks/sitecustomize.py registers the gym id when PYTHONPATH points here. ---
+            - {name: lab-tasks, mountPath: /data/lab-tasks, readOnly: true}
             # --- RTX + 4,096 parallel envs want more than the default 64 MiB /dev/shm ---
             - {name: dshm, mountPath: /dev/shm}
             # --- DEV ONLY: local X display for the Isaac Sim GUI (decision D4) ---
@@ -160,6 +164,8 @@ spec:
           persistentVolumeClaim: {claimName: station-data}
         - name: lab-scripts
           hostPath: {path: /home/demouser/projects/microduck-gym/scripts, type: Directory}
+        - name: lab-tasks
+          hostPath: {path: /home/demouser/projects/microduck-gym/tasks, type: Directory}
         - name: dshm
           emptyDir: {medium: Memory, sizeLimit: 16Gi}
         - name: x11

@@ -12,7 +12,7 @@ K                 := microk8s kubectl
 PROFILE           ?= station-full          # station-full = 4096 envs (D6); station-gui = concurrent GUI
 ITERATIONS        ?= 500                    # overwritten by calibration results (P3)
 
-.PHONY: registry image station corridor check shell tb services svc-check offline-check mirror train calibrate lint mempool backup help
+.PHONY: registry image station corridor corridor-task corridor-train check shell tb services svc-check offline-check mirror train calibrate lint mempool backup help
 
 help:
 	@echo "make registry   deploy/refresh the in-cluster image registry (D7)"
@@ -27,6 +27,8 @@ help:
 	@echo "make svc-check  P4 exit criteria: route serves run data, GPU returns after delete"
 	@echo "make offline-check  R4: prove play + train work with egress cut (~9 min)"
 	@echo "make mirror       (re)build the offline asset mirror inside the station (needs egress)"
+	@echo "make corridor-task  corridor task check: validator + pod bytes + registration (no GPU)"
+	@echo "make corridor-train  train the lane policy (PROFILE, ITERS, FIXED=1 to score one course)"
 	@echo "make corridor   passability validator selftest — the rule designer and sim share (host, ~1 s)"
 	@echo "make mempool    GO/NO-GO probe: can CUDA allocate inside a graph capture? (run after any GPU change)"
 	@echo "make backup     refresh /srv/microduck/backup (repo bundle, pinned checkout, PVC data, cluster state)"
@@ -91,6 +93,13 @@ backup:
 # Cheap guard that already earned its keep: an unquoted multi-line comment inside
 # fetch-assets.sh reached the pod as shell syntax and only failed at run time, minutes
 # later, inside the container.
+corridor-task: ## corridor task check: validator, pod bytes, registration, progress sanity (no GPU)
+	@./scripts/corridor-check.sh
+
+corridor-train: ## train the corridor policy (PROFILE=station-gui ITERS=100 FIXED=0)
+	@PROFILE=$${PROFILE:-station-gui} ITERS=$${ITERS:-100} FIXED=$${FIXED:-0} bash -c \
+	  'CORRIDOR_FIXED=$$FIXED ./scripts/corridor-train.sh "$$PROFILE" "$$ITERS"'
+
 corridor:  ## passability validator selftest (host, no GPU, ~1 s) — the rule the designer and the sim share
 	@cd tasks && python3 -m microduck_gym.corridor selftest
 
