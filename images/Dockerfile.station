@@ -10,6 +10,12 @@
 # media, so the recording stack is baked in rather than installed at event time (risk R4:
 # no live egress on the day).
 #
+# Correction after P1 (r2 -> r3): installing the system `ffmpeg` package was NOT enough.
+# moviepy's config does `from imageio.plugins.ffmpeg import get_exe`, and imageio's ffmpeg
+# plugin imports `imageio_ffmpeg` at module scope unconditionally -- so `isaaclab play
+# --video newton_gl` still died with `ModuleNotFoundError: No module named 'imageio_ffmpeg'`
+# even with /usr/bin/ffmpeg present. imageio-ffmpeg is therefore installed into the venv too.
+#
 # Kept as a separate thin stage instead of forking the pinned upstream Dockerfile, so the
 # upstream tree at exp/microduck@802b8d5d stays byte-identical to what we cloned.
 ARG BASE_IMAGE
@@ -17,8 +23,9 @@ FROM ${BASE_IMAGE}
 
 USER root
 
-# ffmpeg is what moviepy shells out to; imageio-ffmpeg's bundled static binary is not in
-# the venv (upstream excludes it), so the system package is the honest choice.
+# ffmpeg (system) is what the lab shells out to for transcoding; it stays even though
+# imageio-ffmpeg bundles a static build, because the apt package is the one `ffprobe`-style
+# CLI use inside the station relies on. The venv needs imageio-ffmpeg itself (see below).
 # Also installs the small CLI bits the TA workflow wants inside a station.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -31,10 +38,20 @@ RUN apt-get update \
 
 # The video extra is declared in the build arg IMAGE_EXTRAS of the base stage; this assert
 # catches a rebuild that forgot it, which would otherwise resurface the same ModuleNotFound.
+# imageio-ffmpeg carries its own static ffmpeg; build-time egress is needed for this line.
+RUN python -m pip install --no-cache-dir "imageio-ffmpeg==0.8.1"
+
+# Asserts the whole recording chain, not just its first link -- this is the chain that
+# reached a run and failed there instead of here.
 RUN if ! python -c "import moviepy" >/dev/null 2>&1; then \
       echo "FATAL: moviepy missing from the venv -- rebuild the base stage with --extra video" >&2; \
       exit 1; \
     fi; \
+    if ! python -c "from moviepy.video.io.ImageSequenceClip import ImageSequenceClip; from imageio.plugins.ffmpeg import get_exe; assert get_exe()" >/dev/null 2>&1; then \
+      echo "FATAL: recording chain incomplete -- need moviepy AND imageio-ffmpeg in the venv" >&2; \
+      exit 1; \
+    fi; \
+    python -c "from imageio.plugins.ffmpeg import get_exe; print('recorder exe:', get_exe())"; \
     ffmpeg -version | head -1
 
 USER isaaclab

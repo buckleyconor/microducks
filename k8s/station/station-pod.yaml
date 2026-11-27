@@ -67,7 +67,7 @@ spec:
       initContainers:
         # Writable-by-1000 setup for every subPath mounted into the station.
         - name: volume-init
-          image: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d-r2
+          image: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d-r3
           command: ["/bin/bash", "-c"]
           args:
             - |
@@ -86,7 +86,7 @@ spec:
               mountPath: /initvol
       containers:
         - name: station
-          image: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d-r2
+          image: localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d-r3
           imagePullPolicy: IfNotPresent
           # Long-lived interactive station: participant commands are execed in.
           command: ["sleep", "infinity"]

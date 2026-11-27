@@ -32,10 +32,24 @@ SEED="${SEED:-42}"
 # warm start rather than a fresh run (guide §Step 10.2).
 # rsl_rl writes logs/rsl_rl/<task>/<timestamp>/ relative to the repo root -- that path
 # is PVC-backed via the station Deployment, so runs survive a restart and TensorBoard can read them.
+# Precedence is explicit -- $CKPT > $PRETRAINED_CKPT > the P1 walker cache > newest run. The old
+# "newest model_*.pt wins" default broke calibration in two directions: with no prior run and no
+# PRETRAINED_CKPT in the manifest it trained FROM SCRATCH while the banner still said "warm start",
+# and with a prior run present, cell N+1 warm-started from cell N's output, so the calibration cells
+# were not comparable. Every cell must start from the same baseline.
 RUN_ROOT="${RUN_ROOT:-/workspace/isaaclab/logs/rsl_rl}"
-CKPT="${CKPT:-$(ls -1t ${RUN_ROOT}/*/*/model_*.pt 2>/dev/null | head -1 || true)}"
-if [ -z "${CKPT}" ]; then
-  CKPT="${PRETRAINED_CKPT:-}"     # fall back to the shipped pretrained walker
+# The walker's path is derived from its S3 URL, so it is long and must be discovered, not guessed.
+WALKER="$(find /workspace/isaaclab/.pretrained_checkpoints -type f -name "${TASK}_${PRESET}_*_rsl_rl.pt" 2>/dev/null | sort | head -1)"
+if [ -n "${CKPT:-}" ]; then
+  CKPT_SRC='explicit $CKPT'
+elif [ -n "${PRETRAINED_CKPT:-}" ]; then
+  CKPT="${PRETRAINED_CKPT}"; CKPT_SRC='$PRETRAINED_CKPT'
+elif [ -n "$WALKER" ]; then
+  CKPT="$WALKER"; CKPT_SRC='pretrained walker (P1 cache)'
+else
+  CKPT="$(ls -1t ${RUN_ROOT}/*/*/model_*.pt 2>/dev/null | head -1 || true)"
+  if [ -n "$CKPT" ]; then CKPT_SRC='newest run (NOT the pretrained baseline)'
+  else CKPT_SRC='none -- training from scratch'; fi
 fi
 
 mkdir -p "$RUN_ROOT"
@@ -43,7 +57,7 @@ echo "== microduck warm-start"
 echo "   task        : ${TASK} presets=${PRESET}"
 echo "   profile     : ${PROFILE} (num_envs=${NUM_ENVS})"
 echo "   iterations  : ${MAX_ITERATIONS}"
-echo "   warm start  : ${CKPT:-<none: training from scratch>}"
+echo "   warm start  : ${CKPT:-<none>}  [${CKPT_SRC}]"
 echo "   logs        : ${RUN_ROOT}"
 
 cd /workspace/isaaclab
