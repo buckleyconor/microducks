@@ -1,94 +1,96 @@
-# STATE — resume playbook (written before the VM shutdown for the GPU change)
+# STATE — resume playbook
 
-Last updated: prototype at commit `c42b8fc` (clean tree), station Running, **15 PASS / 0 FAIL**, lab physics
-**blocked** by CUDA memory pools being unavailable (`notes/BLOCKER-vgpu-mempool.md`).
+Last updated: 2026-11-27 (see `git log` for HEAD; spec §13 build log ends at T+210), station Running
+on image **`-r3`**, `make check` **15 PASS / 0 FAIL**, physics **working** (`make mempool` → GO).
+
+Phases: **P0 ✅ P1 ✅ P2a ✅ P3 ✅** — P2b (course-spec loader), P4 (services) and P5 (dry run) remain.
+The blocker is gone; what replaced it is a scope decision, and it is the first item below.
 
 ---
 
-## 1. Do this first after the VM is back (~2 min, tells you if the change worked)
+## 1. Do this first when the VM is back (~2 min)
 
 ```bash
 sudo microk8s start                      # if it did not autostart
 microk8s kubectl wait --for=condition=Ready pods --all-namespaces --all --timeout=600s
 cd ~/projects/microduck-gym
-./scripts/check-mempool.sh               # GO / NO-GO in ~60 s, uses the lab's own torch+warp
+make mempool                             # GO / NO-GO in ~60 s — run it, do not reason about it
+make check                               # 15 assertions
 ```
 
-* **GO** → continue: `make check && make station && ./scripts/station-check.sh`, then resume **P1**
-  (`fetch-walker.sh` → play smoke → video) and **P3** (`make calibrate`).
-* **NO-GO** → stop. Do not debug Isaac Sim; the physics engine cannot start. Re-check provisioning
-  with `nvidia-smi -q | grep -iE "Product Brand|Virtualization Mode|vGPU" -A1` and fall back to
-  options B/C in the blocker note.
+**Why the probe is still step one.** The GPU provisioning text did *not* change between NO-GO and
+GO: before and after the host fix, `nvidia-smi -q` says `DC-96Q`, *RTX Virtual Workstation*,
+`Virtualization Mode: VGPU`, driver 580.178.04. Only the probe distinguishes the two states, so no
+inference from the spec sheet counts as evidence — including for production stations at load-in.
+NO-GO → stop and read [`BLOCKER-vgpu-mempool.md`](BLOCKER-vgpu-mempool.md) (the resolution section
+says what was and was not recorded about the fix).
 
-Also worth capturing after the change, to compare with the pre-change facts in
-`/srv/microduck/backup/nvidia-smi-q.txt`:
+## 2. Where the prototype stands
 
-```bash
-nvidia-smi -q > /srv/microduck/backup/nvidia-smi-q-AFTER.txt
-nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv | tee /srv/microduck/backup/nvidia-smi-summary-AFTER.csv
-```
-
-## 2. What is deployed / where things live
-
-| Thing | Location |
+| Thing | Location / value |
 |---|---|
-| Repo (git, 4 commits) | `~/projects/microduck-gym` — scripts, manifests, spec, notes |
-| Image | `localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d-r2` (in local registry; `-stage1` and two stale `-802b8d5*` tags also present) |
-| Registry | Deployment `container-registry/registry`, registry:2.8.3, NodePort **32000**, 150Gi PVC |
-| Station | Deployment `microduck-gym/station` (Recreate), PVC `station-data` 200Gi |
-| Build tree | `/srv/microduck/build/IsaacLab` @ pinned `802b8d5d` (enforced by the build script) |
-| Station data | PVC hostPath `/var/snap/microk8s/common/default-storage/microduck-gym-station-data-pvc-*` (props 337M, walker 4.7M, compute-cache 170M) |
-| Backups | `/srv/microduck/backup/` (399 MB) — **on this same disk, see §5** |
+| Repo | `~/projects/microduck-gym` — spec §13 build log is the running history up to T+210 |
+| Image | `localhost:32000/microduck-gym/isaaclab-microduck:6.2.0-exp-microduck-802b8d5d-r3` (tag is read from the station manifest — editing the manifest is how you version a rebuild) |
+| Registry | Deployment `container-registry/registry`, registry:2.8.3, NodePort **32000**, 150 Gi PVC |
+| Station | Deployment `microduck-gym/station` (Recreate), PVC `station-data` 200 Gi |
+| Build tree | `/srv/microduck/build/IsaacLab` @ pinned `802b8d5d` (build script refuses any other SHA) |
+| Walker | `.pt` 4.84 MB + `exported/policy.onnx` + `policy.pt` under `/workspace/isaaclab/.pretrained_checkpoints/...` (PVC) |
+| P1 video | `/data/lab/videos/IsaacContrib-Velocity-Rough-MicroDuck_backlash_clip_0001.mp4` (1080p, 60 fr, 50 fps) and a copy at `logs/p1-walker-smoke.mp4` |
+| P3 data | `/data/lab/logs/calibration.tsv`, snapshot in git: [`calibration-2026-11-27.tsv`](calibration-2026-11-27.tsv) |
+| Backups | `/srv/microduck/backup/` — **on this same disk**, see §5 |
 
 Pins that must not drift: Isaac Lab `exp/microduck` @ `802b8d5daa12b42c48ee205de506a07b08d412c1`,
-Isaac Sim `6.2.0`, SimReady revision `9d4556bfe80868c1d27a7a7ba1c2774e63e8cedd`, task
-`IsaacContrib-Velocity-Rough-MicroDuck` + `presets=backlash`. Image tag is read **from the station
-manifest**, so editing the manifest is how you version an image rebuild.
+Isaac Sim `6.2.0`, SimReady `9d4556bfe80868c1d27a7ba1c2774e63e8cedd`, task
+`IsaacContrib-Velocity-Rough-MicroDuck` + `presets=backlash`, `imageio-ffmpeg==0.8.1` (added in r3).
 
-## 3. Resume P1 / P3 once it's a GO
+## 3. What P1 and P3 actually established
 
-```bash
-make lint && make check                        # 15 assertions, incl. "data is on the volume"
-microk8s kubectl -n microduck-gym exec deploy/station -- bash /data/lab-scripts/fetch-walker.sh
-microk8s kubectl -n microduck-gym exec deploy/station -- bash /data/lab-scripts/fetch-assets.sh
-make calibrate                                 # P3: writes logs/calibration.tsv + 18-min extrapolation
-```
-Still unproven and now the point of P1: whether the **Isaac Sim GUI** runs over local X on this VM
-(decision D4 / `notes/D5-course-layout.md` evidence item 1).
+* **Physics works here.** First real `isaaclab play` passed CUDA graph capture and recorded video.
+* **`-r2`'s video stack was a false green.** moviepy imports `imageio.plugins.ffmpeg`, which imports
+  `imageio_ffmpeg` at module scope — system `ffmpeg` is irrelevant. r3 installs it in the venv and the
+  Dockerfile now asserts the chain that actually broke.
+* **GUI: NO-GO, for image reasons not X reasons** — venv `usd-core` = USD 26.8 vs `omni.hydra.rtx`
+  built for USD 25.11; Isaac's own `python.sh` has no `pxr`. Repro/verdict: `./scripts/gui-proof.sh`
+  (it proves new window + changing pixels + liveness, so a black frame can't pass). D5 is therefore
+  option B; see `D5-course-layout.md`.
+* **Calibration (18-min block, startup counted once):** 1,024 → 1.43 s/iter / 2.2 GiB / ~725 iters;
+  2,048 → 1.79 / 3.1 GiB / ~579; **4,096 → 2.02 s/iter / 4.8 GiB / ~510 iters** (D6 lands on 4,096).
+  VRAM is a rounding error against 96 GiB.
+* **Warm start showed no improvement** — reward is flat from iteration 2 in all three cells, and the
+  terrain curriculum drifts *down* at 4,096. `read-tb.py` now sums `Episode_Reward/*` (this rsl_rl
+  build logs no `mean_reward` tag) and prints the tail, because "first → last" alone makes an
+  estimator warming up look like learning.
 
-## 4. Clean shutdown (do this rather than a hard power off)
+## 4. Open items, in the order that unblocks the most
 
-```bash
-sudo microk8s stop            # graceful etcd(dqlite) + apiserver
-sudo systemctl stop docker    # flushes the overlay/build cache store
-sync
-sudo shutdown -h now
-```
-Everything above is on persistent disk; nothing in this prototype lives only in RAM.
+1. **Decide what the 15–18 min training block optimises** (spec §12.6 / R9). A warm start on
+   `backlash` is measurably a no-op. Candidates in order: fine-tune on the participant's own course
+   (needs item 2), a harder preset with visible headroom, or downgrade training to a demo.
+2. **P2b — course-spec loader** (~120 lines over upstream `spawn_fixed_prop` + the 8 obstacle slots).
+   It is now the critical path twice over: it is the front-end's backend (D5 option B) *and* the only
+   training objective that can produce a visible delta.
+3. **Written confirmation of production GPU provisioning** — the failure mode is invisible to
+   `nvidia-smi`, so ask for the probe result per station, not the spec.
+4. P4 (TensorBoard + Ingress, GPU-return-after-delete), P5 (60-min dry run, fallback recordings).
+5. Optional experiment: pin `usd-core` to a 25.11-series build and re-run `gui-proof.sh`. Only worth
+   the time if someone wants D5 option A back; it would be an upstream-shaped fix in our overlay.
+6. Housekeeping: registry still serves stale tags `-802b8d5`, `-802b8d5d`, `-r2`, `-r2-stage1`;
+   blob deletion is on, so untagging lets registry GC reap them.
 
-## 5. Backups — and the honest caveat
+## 5. Backups, and the honest caveat
 
-`/srv/microduck/backup/` (399 MB, refreshed by `make backup`): `repo-<short-sha>.bundle`
-(full git history, `git bundle verify` passes),
-`IsaacLab-exp-microduck-802b8d5d.tar.gz` (pinned checkout, no GitHub dependency),
-`station-pvc-essential.tar.gz` (props + walker + lab data), `cluster-state.yaml`,
-`nvidia-smi-q.txt` + driver/docker/microk8s facts, `HEAD.txt`.
+`make backup` refreshes `/srv/microduck/backup/` (repo bundle, pinned Isaac Lab checkout, PVC
+essentials, cluster state, `nvidia-smi` facts before/after the GPU change). Verified end to end last
+session, including two bugs in the backup script itself.
 
-**These live on the same virtual disk as the work.** A power-off is safe. A *recreate/provision*
-of the VM is not — copy them off-box first:
+**They live on the same virtual disk as the work.** Power-off is safe; a recreate/provision is not:
 
 ```bash
 scp -r demouser@$(hostname -I | awk '{print $1}'):/srv/microduck/backup ~/Downloads/microduck-gym-backup/
 ```
 
-Restore (bundle → repo) on any machine:
-```bash
-git clone /srv/microduck/backup/repo-c42b8fc.bundle microduck-gym && cd microduck-gym
-```
-Restore station data:
-```bash
-sudo tar -xzf /srv/microduck/backup/station-pvc-essential.tar.gz -C <pvc-mount-dir>
-```
+Note the bundle name lags the tree — run `make backup` *after* committing, then check the new
+`repo-<sha>.bundle` appears. Restore anywhere: `git clone /srv/microduck/backup/repo-<sha>.bundle microduck-gym`.
 
 ## 6. Rebuild from absolute zero (verified path, ~40–60 min, no secrets needed)
 
@@ -99,19 +101,17 @@ sudo mkdir -p /srv/microduck/build && sudo chown $USER /srv/microduck/build
 GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --branch exp/microduck \
     https://github.com/isaac-sim/IsaacLab.git /srv/microduck/build/IsaacLab
 make image                                               # pulls isaac-sim:6.2.0 anonymously
-make station && make check
+make station && make check && make mempool
 ```
-Nothing needs an NGC key or HF token (verified). `docker` needs `insecure-registries:
-["localhost:32000","192.0.2.10:32000"]` in `/etc/docker/daemon.json` — backup of the edited file
-is `/etc/docker/daemon.json.bak`.
 
-## 7. Known open items (unchanged by the shutdown)
+Nothing needs an NGC key or HF token (verified twice). `docker` needs `insecure-registries:
+["localhost:32000","192.0.2.10:32000"]` in `/etc/docker/daemon.json` — backup of the pre-edit file
+is `/etc/docker/daemon.json.bak`, and the applied config is in the backup set as `docker-daemon.json`.
 
-1. **Blocker decision** — options A/B/C (`notes/BLOCKER-vgpu-mempool.md`). Plus: written
-   confirmation of how the **production** GPUs are provisioned.
-2. **D5 front-end** — recommendation is a web course designer for the timed slot, with the
-   course-spec loader (~120 lines, reusing upstream `spawn_fixed_prop` + the 8 obstacle slots)
-   built first because both front-ends need it (`notes/D5-course-layout.md`).
-3. P4/P5 (TensorBoard + Ingress, GPU-return-after-delete, 60-min dry run, fallback videos).
-4. Housekeeping: two stale image tags (`-802b8d5`, `-802b8d5d`) and `-stage1` are still in the
-   registry; blob deletion is enabled, so `registry` GC can reap them once untagged.
+## 7. Clean shutdown (rather than a hard power off)
+
+```bash
+sudo microk8s stop && sudo systemctl stop docker && sync && sudo shutdown -h now
+```
+
+Nothing in this prototype lives only in RAM.

@@ -55,6 +55,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("run_dir", nargs="?", default="/workspace/isaaclab/logs/rsl_rl")
     ap.add_argument("--last", type=int, default=6, help="print N points (first, then last N)")
+    ap.add_argument("--all", action="store_true", help="print every tag, not the headline set")
     args = ap.parse_args()
 
     root = Path(args.run_dir)
@@ -69,16 +70,49 @@ def main() -> int:
         return 1
 
     ordered = [t for t in PREFERRED if t in scalars] + sorted(t for t in scalars if t not in PREFERRED)
-    for tag in ordered[:14]:
+
+    # The headline the agenda needs is "did the warm start actually improve the policy?".
+    # This rsl_rl build logs no train/mean_reward-style tag -- it logs the reward TERMS, so the
+    # total has to be summed here or the answer never appears and people eyeball air_time.
+    terms = [t for t in scalars if t.startswith("Episode_Reward/")]
+    if terms:
+        # Per-iteration sums, not just endpoints: the first logged point is taken after one
+        # iteration, when few episodes have terminated, so an endpoint-only read of a warm start
+        # reports the estimator warming up as if it were learning. The tail shows which it is.
+        steps = {t: dict(scalars[t]) for t in terms}
+        common = sorted(set.intersection(*(set(d) for d in steps.values())))
+        totals = [(s, sum(steps[t][s] for t in terms)) for s in common]
+        if totals:
+            first, last = totals[0][1], totals[-1][1]
+            span = totals[-1][0] - totals[0][0]
+            print(f"  {'>> episode reward (sum of terms)':<42} {first:>10.4f} -> {last:>10.4f}"
+                  f"  ({last - first:+.4f} over {span} steps)")
+            show = totals[:1] + totals[-args.last:]
+            print(f"  {'':<42} tail: " + " ".join(f"{v:.2f}" for _, v in show))
+            print(f"  {'':<42} summed over {len(terms)} Episode_Reward/* tags, "
+                  f"{len(totals)} iterations where all of them logged")
+
+    shown = ordered if args.all else ordered[: min(len(ordered), 14)]
+    for tag in shown:
         pts = scalars[tag]
         first, last = pts[0][1], pts[-1][1]
         tail = pts[-args.last :] if len(pts) > args.last else pts
         trend = " ".join(f"{v:.3f}" for _, v in tail)
         delta = ""
-        if len(pts) > 1 and abs(first) > 1e-9:
-            delta = f"  ({(last - first) / abs(first) * 100:+.1f}% over {pts[-1][0] - pts[0][0]} steps)"
+        if len(pts) > 1:
+            # Percent change from a term that starts at ~0 is arithmetically true and
+            # operationally useless (+19481%), which is what a penalty term looks like when it
+            # switches on. Absolute delta is the readable number for those.
+            if abs(first) > 1e-4:
+                delta = f"  ({(last - first) / abs(first) * 100:+.1f}% over {pts[-1][0] - pts[0][0]} steps)"
+            else:
+                delta = f"  ({last - first:+.4f} from ~0 over {pts[-1][0] - pts[0][0]} steps)"
         print(f"  {tag:<42} {first:>10.4f} -> {last:>10.4f}{delta}")
         print(f"  {'':<42} tail: {trend}")
+    hidden = len(ordered) - len(shown)
+    if hidden > 0:
+        print(f"\n  not shown ({hidden}): {', '.join(ordered[len(shown):])}")
+        print("  re-run with --all to see them")
     print(f"\n  tags available: {len(scalars)}")
     return 0
 

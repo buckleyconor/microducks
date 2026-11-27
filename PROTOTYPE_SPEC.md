@@ -2,7 +2,8 @@
 
 **Target:** this box (single Ubuntu 24.04 VM + RTX PRO 6000 Blackwell, MicroK8s) as one lab station
 **Production:** Charmed Kubernetes cluster, RTX PRO 6000 GPUs (+ separate GB10 stations)
-**Status:** v0.2 — decisions D1–D9 taken (§11), **P0 in progress** (image building; see §13 build log).
+**Status:** v0.3 — decisions D1–D9 taken (§11); **P0, P1, P2a, P3 done** (§6). Physics is unblocked
+(X11 resolved); the open problem is now scope, not infrastructure (§7a, R9). Latest build log: T+210.
 **Base doc:** `microduck_deployment_guide_rtxpro6000.md` (the "guide")
 
 ---
@@ -21,7 +22,7 @@ plus a MicroK8s pod so the design transfers to Charmed K8s.
 
 | Item | Value | vs guide §1 |
 |---|---|---|
-| GPU | `NVIDIA RTX Pro 6000 Blackwell DC-96Q`, 98,304 MiB, compute 12.0, PCI `0000:02:00.0` — **vGPU**: Product Brand *NVIDIA RTX Virtual Workstation*, `GPU Virtualization Mode: VGPU`, host driver `nvidia-linux-grid-580` | DC edition, 96 GB; **not** a passthrough (see X1/X11) |
+| GPU | `NVIDIA RTX Pro 6000 Blackwell DC-96Q`, 98,304 MiB, compute 12.0, PCI `0000:02:00.0` — **vGPU**: Product Brand *NVIDIA RTX Virtual Workstation*, `GPU Virtualization Mode: VGPU`, host driver `nvidia-linux-grid-580`. **CUDA memory pools: supported** (`make mempool` → GO, re-checked 2026-11-27 after the host change) | DC edition, 96 GB; **not** a passthrough (see X1/X11) |
 | Driver | 580.178.04, open kernel module | guide tested 580.173.02 — newer same branch, OK |
 | Virtualisation | `systemd-detect-virt` = **vmware**, GPU delivered as a **GRID vGPU (`96Q` profile)** | guide §4 assumes KVM/QEMU + VFIO passthrough — wrong shape *and* insufficient (X11) |
 | CPU / RAM | 32 cores / 251 GiB / swap 2 GiB | exceeds minimums |
@@ -51,7 +52,8 @@ plus a MicroK8s pod so the design transfers to Charmed K8s.
 | X9 | §4 "CUDA 12.8+" | Branch pins `torch==2.11.0`, `warp-lang==1.17.0`, `newton[sim]@git 42f7def1`, `rsl-rl-lib==5.5.1`, **Python 3.12** | Blackwell needs the new stack; container path is the sane way to hold it |
 | X10 | §5 treat Docker/MicroK8s as equivalent | **Docker's image store is invisible to MicroK8s containerd** (containerd 2.2.3). Built image must be exported/imported or served from a registry | Needs a decision on image flow → resolved as D7 (local registry) |
 | X12 | §Step 7.2 "confirm each asset is USD with collision, mass, and friction configured" | On real SimReady packages, **collision and mass live only in the per-engine payload layers** (`payloads/instances_newton.usda` etc.). The root composition shows `collision=0` for all three curated props | Checklist run naively reports every asset as physics-less. Our verifier checks the **engine payload**, which is also why upstream spawns via `spawn_fixed_prop` instead of shipping prepared USDs |
-| X11 | §1/§4 "GPU **passed through** to the VM", checklist = IOMMU + `vfio-pci` | The GPU is a **GRID vGPU (`96Q`)**, and **CUDA memory pools are unsupported on it** (`cudaMallocAsync` → `cudaErrorNotSupported`). MicroDuck is mjwarp-only and mjwarp allocates inside CUDA graph capture ⇒ **the lab cannot run on this provisioning**. Full write-up: [`notes/BLOCKER-vgpu-mempool.md`](notes/BLOCKER-vgpu-mempool.md) | **BLOCKER for P1/P3.** Passing the guide's §4 checklist does not imply the lab runs — the checklist needs a mempool/CUDA-graph test added |
+| X11 | §1/§4 "GPU **passed through** to the VM", checklist = IOMMU + `vfio-pci` | The box is still a **GRID vGPU (`DC-96Q`)** — and yet CUDA memory pools **now work**: after the host-side change made during the outage, `cudaMallocAsync` succeeds and Warp allocates inside graph capture (`make mempool` → GO). MicroDuck physics runs | **RESOLVED** (was the P1/P3 blocker). Two lessons stand: the guide's §4 checklist does not imply the lab runs — a mempool/CUDA-graph probe must be added to it — and `nvidia-smi -q` **cannot** be used to predict this: "DC-96Q / RTX Virtual Workstation / VGPU" reads identically before and after the fix. Only the probe distinguishes them. See [`notes/BLOCKER-vgpu-mempool.md`](notes/BLOCKER-vgpu-mempool.md) |
+| X13 | §Step 7–8 assume the **Isaac Sim GUI** is available for drag-and-place | The kit viewport cannot start inside the station image: `omni.hydra.rtx` fails to load (`libomni.usdMdl.so`, then `undefined symbol: pxrInternal_v0_25_11__…`). The venv's `pxr` is **USD 26.8** (Isaac's own `python.sh` has no `pxr` at all, so the venv's `usd-core` *is* Isaac's USD here) while the shipped hydra/RTX plugins were built against **USD 25.11**. X itself is fine — socket, Xauthority and an X connect from inside the pod all verified | The native-editor front-end (D5 option A) is **not available on this image**, for image-internal reasons that also apply to any build of the same upstream Dockerfiles. Production's WebRTC path uses the same image, so this must be re-proven there or designed around. Candidate fix to try later: pin `usd-core` to a 25.11-series build in the image and re-run `./scripts/gui-proof.sh` |
 
 ## 4. Pinned artifact manifest (each row verified live)
 
@@ -111,15 +113,18 @@ P0 now, and the P0 gate is the same gate the guide's §6 checklist asks for.
 | Phase | Work | Exit criterion | Status |
 |---|---|---|---|
 | **P0** | repo scaffold, registry, image build+push, station pod, task registration | image in registry; pod Running; `nvidia-smi` in container; `list_envs --keyword MicroDuck --show_presets` lists `IsaacContrib-Velocity-Rough-MicroDuck` | **DONE — 12 PASS / 0 FAIL** |
-| **P1** | walker fetch + play smoke (video), and the **GUI proof**: does the Isaac Sim viewport run on this VM at all (local X, VMware passthrough, DC-96Q)? | walker `.pt`/`.onnx` on the PVC, mp4 exists, GUI verdict recorded (feeds D5) | **BLOCKED** by X11/R8. Partially achieved: walker downloaded + loaded + **ONNX exported**; recording stack now baked into the image (`-r2`); no video, no GUI test, because physics cannot start |
-| **P2** | pinned SimReady props at the exact `simready_usd/sm_*_01.usd` paths + physics verification; then **P2b** course-spec loader proof | props load with collision/mass; a hand-written course measurably changes duck behaviour | **P2a DONE** (3/3 props at expected paths, collision+mass verified in the newton payload). **P2b blocked** — needs a running env |
-| **P3** | **calibration matrix**: env count × iterations → wall-clock, s/iter, peak VRAM, reward delta; GUI-vs-headless contention measured alongside | a table that sets `--num_envs`/`--max_iterations` so the fine-tune lands in 15–18 min with measurable improvement | **BLOCKED** by X11/R8 — harness ready (`make calibrate` writes `calibration.tsv` + extrapolation), needs a GPU that supports CUDA memory pools |
+| **P1** | walker fetch + play smoke (video), and the **GUI proof**: does the Isaac Sim viewport run on this VM at all (local X, VMware passthrough, DC-96Q)? | walker `.pt`/`.onnx` on the PVC, mp4 exists, GUI verdict recorded (feeds D5) | **DONE** — walker `.pt` (4.84 MB) + `policy.onnx`/`policy.pt` on the PVC, 1080p/60-frame mp4 recorded and collected to `/data/lab/videos`, on the clean `-r3` image. **GUI verdict: NO-GO**, and not because of X — see X13. Evidence: `./scripts/gui-proof.sh` |
+| **P2** | pinned SimReady props at the exact `simready_usd/sm_*_01.usd` paths + physics verification; then **P2b** course-spec loader proof | props load with collision/mass; a hand-written course measurably changes duck behaviour | **P2a DONE** (3/3 props at expected paths, collision+mass verified in the newton payload). **P2b no longer blocked** by infrastructure — it is now the critical path for D5 |
+| **P3** | **calibration matrix**: env count × iterations → wall-clock, s/iter, peak VRAM, reward delta; GUI-vs-headless contention measured alongside | a table that sets `--num_envs`/`--max_iterations` so the fine-tune lands in 15–18 min with measurable improvement | **DONE for timing; the improvement half FAILED and that is the finding** — 4,096 envs = 2.02 s/iter, 4.8 GiB peak, ~510 iters inside the 18-min budget, but reward is **flat** across all three cells: the walker is already converged, so 80 iterations of the *same task* improve nothing (§7a). GUI contention is moot: the GUI does not start (X13) |
 | **P4** | TensorBoard + (if D5 front-end needs it) course designer exposed via Ingress; GPU-return-after-delete assertion | services reachable; `nvidia.com/gpu` back to 1 after pod delete | deferred to next session |
 | **P5** | 60-min dry run of the agenda + fallback recordings | timed run; fallback videos written | deferred |
 
-**D9 status:** P0 and P2a are complete; P1 and P3 are stopped by an infrastructure blocker, not by
-missing work — see [`notes/BLOCKER-vgpu-mempool.md`](notes/BLOCKER-vgpu-mempool.md) for the four
-options and what each costs.
+**D9 status:** P0, P1, P2a and P3 are complete. The vGPU memory-pool blocker is **cleared** (X11);
+what replaced it is a scope question, not an infrastructure one: a short fine-tune of an already
+converged walker does not visibly improve anything (§7a), so the lab's 15-minute training block needs
+an objective that the pretrained policy is *bad* at — which is exactly the participant-built course
+(P2b / D5). See [`notes/BLOCKER-vgpu-mempool.md`](notes/BLOCKER-vgpu-mempool.md) for the resolution
+and [`notes/STATE.md`](notes/STATE.md) for where to pick up.
 
 
 ## 7. Timebox math (why P3 exists)
@@ -132,10 +137,46 @@ setting), and the guide's "2048–4096 comfortably" claim is about **VRAM**, not
 turns this into measured numbers instead of a guess. If measurement says <15 min gives no
 measurable delta, we change the agenda, not the physics.
 
+## 7a. Measured calibration (P3, 2026-11-27, image `-r3`, `presets=backlash`, seed 42)
+
+Source of truth is `/data/lab/logs/calibration.tsv` (also `logs/p3-calibrate-2.log`); the numbers
+below are that table, not a re-derivation. `s/iter` is from rsl_rl's own `Training time`, so it
+excludes Isaac Sim start-up, which is reported separately because a participant's block pays for it
+once, not per iteration.
+
+| num_envs | s/iter | start-up | peak VRAM | iters inside 18 min | env-steps | reward (first → last logged)
+|---|---|---|---|---|---|---|
+| 1,024 | 1.43 | 42 s | 2.2 GiB | ~725 | 0.74 M | 0.09 → 7.68 |
+| 2,048 | 1.79 | 45 s | 3.1 GiB | ~579 | 1.19 M | 0.09 → 7.77 |
+| **4,096** | **2.02** | **51 s** | **4.8 GiB** | **~510** | **2.09 M** | 0.09 → 7.02 |
+
+Three things this says that the guide and §7 could not:
+
+1. **VRAM is a rounding error.** 4.8 GiB against 96 GiB. The guide's "2,048–4,096 comfortably" is
+   true and irrelevant — wall clock and *learning value* are the constraints, not memory. 8,192 envs
+   is probably affordable; it is not obviously *useful* (see 3).
+2. **The guide's estimate holds.** 510 iterations in 18 min at 4,096 envs sits inside the 250–500
+   §7 estimate, and the DGX Spark figure (≈7.2 s/iter) is ~3.6× this card — the 2–4× assumption was
+   right.
+3. **Nothing improved, and that is the headline.** "0.09 → 7.7" is the reward *estimator* warming
+   up: at iteration 2 every cell already reads ~7.2 and the curve is flat to noise after that
+   (`read-tb.py` prints the tail precisely so this cannot be hidden). At 4,096 the terrain
+   curriculum even drifts **down** (2.68 → 2.64) while the action-rate penalty grows (-0.28 → -0.31)
+   — a slightly worse, slightly smoother duck. Warm-starting a converged walker on the same task
+   for 80 iterations is a no-op dressed as training.
+
+**Consequence for the agenda (needs a decision, see §12.6):** the training block must fine-tune
+against something the pretrained walker is *not* good at. The natural candidate is the course each
+participant builds (P2b), where the walker starts failing and reward has somewhere to go. Keeping
+`backlash` + 80 iterations would produce a run that finishes on time, draws a flat line on
+TensorBoard, and teaches nothing about why.
+
 ## 8. Acceptance criteria (maps guide §6)
 
 Container: `nvidia-smi` ✓, RTX renderer = RTX PRO 6000 ✓, `list_envs` shows MicroDuck train+play ✓,
-checkpoint loads & duck moves ✓, fine-tune writes TensorBoard scalars ✓, props load with physics ✓.
+checkpoint loads & duck moves ✓ *(now with a recording to prove it: `logs/p1-walker-smoke.mp4` — the
+clip is 60 frames of the walker actually walking, which is what "moves" was always asserting)*,
+fine-tune writes TensorBoard scalars ✓, props load with physics ✓.
 K8s: pod schedules on `nvidia.com/gpu:1` ✓, GPU returned after delete ✓, TensorBoard via Ingress ✓,
 manifests are plain YAML (no MicroK8s-only CRDs) so Charmed K8s is a straight port ✓.
 Docs: every pin in §4 reproducible from `make` targets; deviations §3 reflected back into the guide.
@@ -152,14 +193,16 @@ Docs: every pin in §4 reproducible from `make` targets; deviations §3 reflecte
 
 | ID | Risk | Mitigation |
 |---|---|---|
-| R1 | Wall-clock ≠ guide claim (§7) | P3 calibration before agenda is frozen |
-| R2 | Xorg + Isaac Sim GUI + 4k-env training on one GPU → VRAM/driver contention, VMware passthrough instability | measure GUI+train concurrently in P3; fallback = headless train, GUI in separate slot; keep `nvidia-smi dmon` capture in every run |
+| R1 | ~~Wall-clock ≠ guide claim (§7)~~ | **closed by measurement** — §7a: 4,096 envs = 2.02 s/iter, ~510 iters in 18 min, 4.8 GiB. The guide's estimate survives |
+| R2 | ~~Xorg + Isaac Sim GUI + 4k-env training on one GPU → contention~~ | **closed by X13** — the GUI does not start in this image, so there is nothing to contend. Re-opens only if the `usd-core` mismatch is fixed and option A comes back |
 | R3 | `exp/microduck` is an experiment branch, moved 2026-11-20, may break under a newton/torch bump | pin SHA `802b8d5d`, bake into image, never `git pull` at the event |
 | R4 | Nucleus/S3 + HF pulls at event time | P1/P2 download everything; image + `assets/` + `.pretrained_checkpoints/` are offline-complete; add a "no egress" acceptance test |
 | R5 | **Licence:** MicroDuck robot geometry is CC **BY-NC-SA** (non-commercial) | confirm event/commercial posture before the lab is sold externally |
 | R6 | Only 2 GiB swap; a 4k-env OOM kills the run, not the box, but host RAM spikes with 16k envs | cap at 4,096 in configs; add `ulimit`/memory requests on the pod |
 | R7 | ~~Stale nvcr.io credential~~ | **closed** — removed in P0; verified pulls still succeed anonymously with no credentials at all |
-| **R8** | **vGPU provisioning blocks the physics engine entirely** (X11). If production GPUs are provisioned the same way, every participant pod fails at step 1 | Needs an infra decision: passthrough/full-GPU profile, or run P1/P3 on a GB10/cloud bare-metal instance. **Get written confirmation of production provisioning.** No code workaround exists among the ones we tested (backend switch, checkpoint swap, graph disable, UVM, allocator) |
+| **R8** | ~~vGPU provisioning blocks the physics engine entirely~~ | **closed 2026-11-27** — host-side change during the outage restored CUDA memory pools; `make mempool` is GO and P1/P3 ran on this box. **Still open: written confirmation of how the *production* GPUs are provisioned.** The failure mode is invisible to `nvidia-smi`, so "the checklist passes" is not evidence — every production station needs the 60-second probe run against it |
+| **R9** | **A warm-start fine-tune shows no improvement** (§7a): 80 iterations of `backlash` on the converged walker draws a flat line, so the event's centrepiece looks like a no-op to every participant watching TensorBoard | Agenda/decision needed (§12.6): point the 15-minute block at a task the pretrained policy is bad at — the participant-built course (P2b) is the intended one. Interim fallback if P2b slips: run on a *harder* preset/terrain so the baseline is visibly below its ceiling |
+| R10 | The GUI no-go (X13) is an *image* defect, so it will also hit production WebRTC stations if option A is chosen later | Decide D5 option B (web designer) as the shipped front-end; re-prove with `gui-proof.sh` only if `usd-core` gets pinned |
 
 ## 11. Decisions taken (was: open decisions)
 
@@ -168,9 +211,9 @@ Docs: every pin in §4 reproducible from `make` targets; deviations §3 reflecte
 | D1 | Runtime path | **MicroK8s only, from the start** | Docker demoted to *builder*; image is pushed to the in-cluster registry; every probe runs inside a pod; phase plan re-cut (§6) |
 | D2 | Participant task | **Warm-start the walker** | `IsaacContrib-Velocity-Rough-MicroDuck` + `presets=backlash`; ToF obstacle-avoidance demoted to stretch content |
 | D3 | Secrets | **Build anonymous; delete stale credential** | done — `nvcr.io` entry removed from `~/.docker/config.json` (backup `/tmp/docker-config.backup.json`); no NGC key, no HF token anywhere in the build |
-| D4 | GUI | **WebRTC in production, local X for the prototype** | station pod mounts `/tmp/.X11-unix` + `DISPLAY=:0` (marked DEV ONLY in the manifest); P1 must prove the viewport starts at all |
-| D5 | Course layout | **Participants get a drag-and-drop GUI, max control** | Becomes the biggest work item; decomposed in `notes/D5-course-layout.md`. Upstream gives us `spawn_fixed_prop` + 8 named obstacle slots, so the handoff is ~120 lines — but the **front-end** (Isaac Sim editor vs. web designer) is re-opened there with a recommendation to use a web designer for the timed slot, because a 3D editor is not learnable in the agenda's 12-minute layout window |
-| D6 | Env count | **Start 4,096, land where calibration says, ship two profiles** | `station-full` (4,096, headless) and `station-gui` (2,048) profiles in `train-warm.sh`; both overridable by env var |
+| D4 | GUI | **WebRTC in production, local X for the prototype** | Prototype verdict recorded by `./scripts/gui-proof.sh`: the viewport **cannot** start in this image (X13), so local X stays a dead path. WebRTC in production is unaffected only if that image does not carry the same `usd-core`/hydra mismatch |
+| D5 | Course layout | **Participants get a drag-and-drop GUI, max control** | Becomes the biggest work item; decomposed in `notes/D5-course-layout.md`. Upstream gives us `spawn_fixed_prop` + 8 named obstacle slots, so the handoff is ~120 lines. **The P1 evidence came back against option A** (native Isaac Sim editor cannot start here, X13), so the web course designer is now the plan, not the recommendation |
+| D6 | Env count | **Start 4,096, land where calibration says, ship two profiles** | Calibration landed: **4,096 stays** (`station-full`) — 2.02 s/iter, 4.8 GiB, ~510 iters per 18-min block, and it is the highest-throughput cell (§7a). `station-gui` (2,048) is kept in `train-warm.sh` for a GUI that does not exist here; it is meaningless on this box and only relevant if X13 is fixed |
 | D7 | Image flow | **Local registry mirror** | `k8s/infra/registry.yaml`, registry:2.8.3, 150 Gi PVC, NodePort 32000, blob deletion on; docker→registry→containerd round trip **verified** |
 | D8 | Scaling rehearsal | **Manifests only** | Pod spec is the unit (`nvidia.com/gpu: 1`, nodeSelector on `nvidia.com/gpu.present`); no GPU time-slicing — it would poison the timing data |
 | D9 | Scope today | **P0–P3** | P4/P5 (services, dry run, fallback videos) explicitly deferred |
@@ -184,6 +227,7 @@ Still open (asked, not yet answered): see §12.
 3. Is the event commercial (licensing posture for CC BY-NC-SA robot geometry)?
 4. Who owns the "starter stage" today — does an organizer `.usd` actually exist, or is upstream's code-sampled scene the starting point (D5)?
 5. Do stations need egress at event time (drives how much we bake into the image)?
+6. **New, and now blocking the agenda**: what does the 15–18 minute training block actually optimise, now that a warm start on `backlash` is measurably flat (§7a/R9)? Options, in the order I would try them: (a) fine-tune on the participant's own course (needs P2b), (b) fine-tune on a harder preset so there is headroom to climb, (c) drop the training block to a demo and spend the time on course design.
 
 ## 13. Build log
 
@@ -206,3 +250,12 @@ Still open (asked, not yet answered): see §12.
 | T+150 | `make lint` added | An unquoted multi-line comment in `fetch-assets.sh` reached the container as shell syntax and failed minutes later; `bash -n` + manifest YAML parse now gate this (all 7 scripts + manifests pass) |
 | T+155 | Station converted Pod → **Deployment** | As a bare Pod, deleting it left **nothing to recreate it** (hit for real). Now `Deployment` + `Recreate` (RWO PVC) + a readiness gate, so a dead station self-heals — which is what production needs anyway |
 | T+162 | Station on `-r2`, persistence audit | `ffmpeg 6.1.1` + `moviepy 1.0.3` confirmed baked in. But the audit exposed that the walker cache, `logs/` and the SimReady asset root were **container-local**: all three are now PVC `subPath` mounts, and the 337 MB of props were relocated to `/workspace/isaaclab/assets/simready` (the path `SIMREADY_ASSET_ROOT` actually uses) |
+| T+170 | VM back from the GPU change; `make mempool` | **GO** — `MEMPOOL=ok`, `WARP_ALLOC_IN_CAPTURE=ok` on torch 2.11.0+cu130 / Warp 1.17, the lab's own interpreter. Blocker cleared. `nvidia-smi -q` is byte-for-byte unchanged by the fix (still `DC-96Q`, `VGPU`, same driver) → saved as `nvidia-smi-q-AFTER.txt` next to the pre-change file to prove that point |
+| T+175 | First real `isaaclab play` in history | Physics and CUDA graph capture worked (`CUDA graph took: 0.86 s`). It then died in the **recorder**: `ModuleNotFoundError: No module named 'imageio_ffmpeg'`. r2's premise was wrong — moviepy imports `imageio.plugins.ffmpeg`, which imports `imageio_ffmpeg` at module scope unconditionally, so `/usr/bin/ffmpeg` being present is irrelevant |
+| T+180 | Image `-r3` | Overlay now `pip install imageio-ffmpeg==0.8.1` **and** asserts the chain that actually failed (`ImageSequenceClip` + `get_exe()`), not just `import moviepy`. Rebuilt, pushed, redeployed: `make check` still 15/15, and the recording chain is proven from the image rather than from a hot-patched pod |
+| T+185 | P1 exit criteria met | walker `.pt` 4.84 MB + `policy.onnx` + `policy.pt` on the PVC, and a 1,920×1,080 / 60-frame h264 clip. Two harness lies fixed on the way: the recorder writes beside the **checkpoint**, not into `/data/lab/videos` (so the collector missed every video), and `find -maxdepth 6` was shallower than the S3-derived cache path (so a populated cache printed as empty). `fetch-walker.sh` now fails the run if play exits 0 having recorded nothing |
+| T+190 | Warm-start bug found before it corrupted calibration | `train-warm.sh` defaulted `CKPT` to "newest `model_*.pt`", which on a fresh volume is **nothing** → it trained from scratch while printing "warm start: <none>", and once any run existed, cell N+1 would warm-start from cell N. Precedence is now explicit: `$CKPT` > `$PRETRAINED_CKPT` > P1 walker cache > newest run (loudly labelled) |
+| T+195 | GUI proof, scripted (`scripts/gui-proof.sh`) | NO-GO, but not for the reason D5 feared. Container→X is healthy (socket, Xauthority, an actual X connect). kit dies loading `omni.hydra.rtx`: `libomni.usdMdl.so` missing, then `undefined symbol: pxrInternal_v0_25_11__…`. Cause pinned: venv `pxr` is **USD 26.8**, hydra plugins built for **USD 25.11**, and Isaac's own `python.sh` has **no** `pxr` — the venv's `usd-core` is Isaac's USD in this image (X13) |
+| T+200 | Calibration matrix, attempt 1 | All three cells ran to rc=0 and wrote **nothing**: `PEAK_MIB`'s awk had no input file, and the conversions used `bc`, which is not installed in the station image — under `set -e` that killed the script before the row was appended. Fixed with awk, and `wall` / `train` / `start-up` are now separate columns because rsl_rl's `Training time` excludes app boot |
+| T+205 | Calibration matrix, attempt 2 | 1,024 → 1.43 s/iter, 2.2 GiB; 2,048 → 1.79, 3.1 GiB; 4,096 → **2.02 s/iter, 4.8 GiB, ~510 iters per 18-min block** (§7a). D6 lands on 4,096 |
+| T+210 | Reward check (`read-tb.py`) | This rsl_rl build logs **no** `mean_reward` tag — only reward *terms* — so the script now sums `Episode_Reward/*` per iteration and prints the tail. Result: flat after iteration 2 in every cell, curriculum level **down** at 4,096 (2.68→2.64). "Did the warm start help?" answers **no, not on this task** → R9/§12.6 |

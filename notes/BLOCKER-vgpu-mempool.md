@@ -1,9 +1,46 @@
-# BLOCKER — MicroDuck's physics backend cannot run on this prototype's GPU provisioning
+# BLOCKER (RESOLVED) — MicroDuck's physics backend could not run on this prototype's GPU provisioning
 
-**Severity:** stops P1 and P3 (and therefore the lab itself) on this machine. Not a code bug in our
-harness, and not fixable in our manifests.
+**Severity:** stopped P1 and P3 (and therefore the lab itself) on this machine. Was not a code bug in
+our harness, and not fixable in our manifests.
 **Found:** during P1, first real `isaaclab play` on the station.
-**Status:** needs an infrastructure decision (see Options).
+**Status:** **RESOLVED 2026-11-27.** Host-side change made during the shutdown; `make mempool` is GO
+and P1 + P3 both completed on this box afterwards. Kept in the repo on purpose — the diagnosis is the
+part that transfers to production, and the failure is invisible to every check the guide recommends.
+
+---
+
+## Resolution, and the part that should worry everyone
+
+After the outage, `./scripts/check-mempool.sh` reports:
+
+```
+A  torch native allocator in capture : NATIVE_GRAPH=ok
+B  CUDA memory pools (the gate)      : MEMPOOL=ok
+C  Warp alloc inside graph capture    : WARP_ALLOC_IN_CAPTURE=ok
+```
+
+and the first real `isaaclab play` in this project's history got through CUDA graph capture
+(`CUDA graph took: 0.859 s`) and recorded a video.
+
+**What did not change: everything `nvidia-smi` can see.** Comparing
+`/srv/microduck/backup/nvidia-smi-q.txt` (before) with `nvidia-smi-q-AFTER.txt` (after) on the lines
+that matter — `Product Name`, `Product Brand`, `GPU Virtualization Mode`, driver version — there is
+**no difference at all**: still `NVIDIA RTX Pro 6000 Blackwell DC-96Q`, still *NVIDIA RTX Virtual
+Workstation*, still `Virtualization Mode: VGPU`, still driver 580.178.04. Only the GRID licence
+expiry moved.
+
+So the practical rule for the event is: **do not trust `nvidia-smi`, the guide's §4 checklist, or a
+passing CUDA graph as evidence that a station works.** Trust the 60-second probe, on every machine,
+including each production station at load-in, because this card can look identical and be unable to
+run a single physics step.
+
+> Unrecorded detail: exactly which host-side change fixed it (profile, license mode, host driver
+> config) was made outside this VM and is not captured anywhere in this repo. Worth adding one line
+> here when whoever owns the hypervisor confirms it — it is the answer to "what do we ask infra for"
+> if a production station comes back NO-GO.
+
+Everything below is the original write-up, unchanged, because the root cause and the ruled-out
+workarounds are exactly what to re-run against a new machine that fails.
 
 ---
 
@@ -90,8 +127,11 @@ solvers honour it — but `mujoco_warp`, the backend MicroDuck is registered for
 | **C** | **Prototype on a cloud RTX PRO 6000 / RTX 6000 Ada bare-metal instance** for the calibration only, keeping this VM as the infra/k8s prototype. | ~1 instance-hour + egress for a 16 GB image (or push from this box) | Cost, and a different driver stack to keep honest about |
 | **D** | Fork/patch `mujoco_warp` to preallocate inside capture (or push the fix upstream). | Days, on a pinned third-party lib, unknown how many allocations are affected | Divergence from the pinned Isaac Lab SHA the event depends on; performance unknown; **not recommended for an event** |
 
-**Recommendation: A, with B as the fallback if the ESXi host can't be changed.** And separately,
-regardless of which we pick: **get written confirmation of how the production GPUs are provisioned.**
+**Recommendation (as it stood): A, with B as the fallback.** Option **A is what happened** — a
+host-side change, prototype unchanged, and rerunning P1+P3 on the same image took ~1 h as predicted.
+Options B/C/D were never needed. The standing part of the recommendation survives: **get written
+confirmation of how the production GPUs are provisioned**, and run the probe on each production
+station rather than trusting its spec sheet.
 
 ## What is NOT blocked
 

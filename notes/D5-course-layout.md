@@ -43,6 +43,13 @@ front-ends below feed it.** So it is built and proven first, independent of the 
 **Build the loader now; make the front-end B for the timed lab, with A as an optional power-user
 path (C) only if P1 proves the GUI runs on this box without stealing the GPU from training.**
 
+*P1 answered that condition: it does not run.* The kit viewport cannot start inside the station image
+(venv `usd-core` is USD 26.8, Isaac's `omni.hydra.rtx` plugins are built for USD 25.11 — spec X13,
+reproduce with `./scripts/gui-proof.sh`). **Option A is dead on this image and C with it, so B is the
+plan rather than the recommendation.** The clause "without stealing the GPU from training" is now
+moot, and note what did *not* fail: X itself works from inside the pod (socket, Xauthority, an X
+connect all verified), so a fixed image could revive A at some later point.
+
 Reason: the agenda's layout slot is **12 minutes (8–20 min)**. Isaac Sim's editor is not learnable
 in 12 minutes for a non-technical participant, and the event guide explicitly staffs 1 TA per 6
 participants for "Isaac Sim / terminal troubleshooting" — a native-Isaac-Sim layout block would
@@ -99,10 +106,17 @@ warm start stays comparable to NVIDIA's reference behaviour.
 
 ## Evidence still needed before this is final
 
-1. **P1:** does the Isaac Sim GUI actually start in this container on this VM (local X `:0`,
-   VMware passthrough, DC-96Q card)? If it does not, option A is dead on arrival and C is moot.
-2. **P1/P3:** measured VRAM and wall-clock of *GUI + 4,096-env training concurrently* (risk R2).
-   If the GUI forces 4,096 → 2,048, option A costs participants training throughput, which is the
-   one thing the lab is short of.
+1. **P1 — DONE, NO-GO.** The Isaac Sim GUI does **not** start in this container on this VM. Not an
+   X/VMware/vGPU problem: the venv's `pxr` (USD 26.8) does not match the USD 25.11 internals that
+   `omni.hydra.rtx` was built against, and Isaac's own `python.sh` has no `pxr` at all, so the venv's
+   `usd-core` is the only USD in the image. Option A is dead on arrival and C with it.
+2. **P1/P3 — moot.** GUI-vs-training contention cannot be measured while the GUI cannot start. What
+   *was* measured headless: 4,096 envs = 2.02 s/iter and **4.8 GiB** peak against 96 GiB, so the
+   "option A costs throughput" worry was never going to bite on VRAM — it would have cost *startup
+   time and attention*, which is a usability argument for B, not a capacity one.
+2b. **P3 raised a harder one for this note.** Fine-tuning the pretrained walker on `backlash` shows
+   **no** reward improvement in 80 iterations at any env count (spec §7a) — so the measurable-outcome
+   design above depends on the course itself being what the duck has to learn. That makes the P2b
+   loader the most important item in this document, not a preliminary.
 3. **P2b:** loader proof that a hand-written course actually changes duck behaviour (a prop dead
    ahead, same seed, props present vs absent) — if this does not show an effect, no front-end saves us.

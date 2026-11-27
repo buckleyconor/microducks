@@ -1,53 +1,60 @@
-What's saved
+MicroDuck Gym — status, 2026-11-27 (after the GPU change)
 
- /srv/microduck/backup/ (399 MB) — via make backup, every artefact verified after writing:
+THE BLOCKER IS CLEARED. `make mempool` is GO: CUDA memory pools work and Warp allocates inside a
+graph capture, so MicroDuck physics runs on this box. P1 and P3 both completed today. Note what did
+NOT change: `nvidia-smi -q` is identical before and after the fix (still DC-96Q / RTX Virtual
+Workstation / VGPU / 580.178.04). The probe is the only evidence — run it on every production
+station, not the spec sheet.
 
- ┌───────────────────────────────────────────────────────────────────────────────────┬───────────────────────────────────────────────────────────────────────────────────────────────┐
- │ Artefact                                                                          │ What it protects                                                                              │
- ├───────────────────────────────────────────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────┤
- │ repo-c42b8fc.bundle                                                               │ full git history, git bundle verify passes — restorable without GitHub                        │
- ├───────────────────────────────────────────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────┤
- │ IsaacLab-exp-microduck-802b8d5d.tar.gz                                            │ the pinned 102 MB checkout → a rebuild never depends on GitHub                                │
- ├───────────────────────────────────────────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────┤
- │ station-pvc-essential.tar.gz                                                      │ 656 files: 3 SimReady props (337 MB) + the pretrained walker .pt                              │
- ├───────────────────────────────────────────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────┤
- │ cluster-state.yaml, nvidia-smi-q.txt, gpu-provisioning.txt, docker-daemon.json, … │ exactly what was deployed and what the GPU reported before your change, so you can diff after │
- └───────────────────────────────────────────────────────────────────────────────────┴───────────────────────────────────────────────────────────────────────────────────────────────┘
+Where things stand: P0 ✅  P1 ✅  P2a ✅  P3 ✅   (P2b loader, P4 services, P5 dry run remain)
 
- Everything else (16 GB image in the local registry, buildkit cache, PVC, etcd) is on the VM's disk and survives a power-off. Two bugs surfaced while testing the backup itself — pipefail + grep -q made a good archive report as empty, and
- the local torch container can't run on Blackwell at all — both fixed, so make backup is genuinely trustworthy now.
+  P1  walker .pt (4.84 MB) + policy.onnx on the PVC, and a real 1080p/60-frame clip of the duck
+      walking: /data/lab/videos/...clip_0001.mp4 (copy in logs/p1-walker-smoke.mp4).
+      Needed image -r3: moviepy imports imageio_ffmpeg at module scope, so r2's system ffmpeg
+      was never going to work. r3 installs it in the venv and the Dockerfile now asserts the
+      chain that actually broke instead of `import moviepy`.
+  P3  4,096 envs = 2.02 s/iter, 4.8 GiB peak, ~510 iterations inside the 18-minute block
+      (1,024 = 1.43 s/it / 2.2 GiB; 2,048 = 1.79 / 3.1). D6 lands on 4,096. VRAM is a rounding
+      error against 96 GiB, so the guide's "comfortably" is true and beside the point.
+      notes/calibration-2026-11-27.tsv is the table; /data/lab/logs/calibration.tsv is the live one.
 
- ⚠️ One caveat: the backup lives on the same virtual disk as the work. A power-off is fine; a recreate/re-provision would take it too. If there's any chance of that, copy it off first:
+TWO FINDINGS THAT CHANGE THE AGENDA, not the infrastructure:
 
- ```bash
-   scp -r /srv/microduck/backup demouser@192.0.2.10:~/microduck-gym-backup/
- ```
+  1. The warm start improves nothing. Reward is flat from iteration 2 at every env count, and the
+     terrain curriculum drifts DOWN at 4,096 (2.68 -> 2.64) while the action-rate penalty grows.
+     The "0.09 -> 7.7" number everyone would read off a first/last diff is the reward estimator
+     warming up, not learning. Fine-tuning a converged walker on the same task for 80 iterations is
+     a no-op that finishes on time and draws a flat line. So the training block needs an objective
+     the pretrained walker is bad at — which is the course each participant builds. That promotes
+     the P2b course loader from "nice front-end plumbing" to the critical path, and it needs a
+     decision from you (spec §12.6): their own course, a harder preset, or training becomes a demo.
+  2. The Isaac Sim GUI does not start in this image, so D5 option A is dead and the web course
+     designer (option B) is the plan. It is not X, VMware or the vGPU: the venv's pxr is USD 26.8
+     while Isaac's omni.hydra.rtx plugins are built against USD 25.11, and Isaac's own python.sh has
+     no pxr at all — the venv's usd-core IS Isaac's USD here. X itself is healthy from inside the
+     pod (socket, Xauthority, an actual X connect). Verdict is scripted and re-runnable:
+     ./scripts/gui-proof.sh — it demands a new window AND changing pixels AND liveness, because
+     "no error printed" and "a window exists" both pass on a black frame. Same mismatch will hit
+     production WebRTC stations if option A is ever chosen, since it ships in the image.
 
- Shutdown (graceful, rather than a hard power-off)
+Harness fixes worth knowing about, because each one was silently lying:
+  - train-warm.sh defaulted its warm start to "newest model_*.pt": on a fresh volume that means
+    training FROM SCRATCH while printing "warm start", and once a run existed each calibration cell
+    would warm-start from the previous cell. Precedence is now explicit and printed.
+  - The calibration matrix ran three clean cells and recorded nothing: an awk with no input file, and
+    bc, which is not installed in the station image (set -e killed the row append). Wall clock,
+    train-only time and start-up are now separate columns — rsl_rl's "Training time" excludes the
+    ~50 s Isaac Sim boot, and an 18-minute block pays it once, not per iteration.
+  - read-tb.py: this rsl_rl build logs no mean_reward tag, only reward terms, so it now sums
+    Episode_Reward/* per iteration and prints the tail. Percent-change on a term that starts at ~0
+    (+19481%) is arithmetic, not information.
 
- ```bash
-   sudo microk8s stop
-   sudo systemctl stop docker
-   sync
-   sudo shutdown -h now
- ```
+Caveats I did not resolve: whatever host-side change fixed the mempool problem happened outside this
+VM and nothing in the repo records it — worth one line in notes/BLOCKER-vgpu-mempool.md when the
+hypervisor owner confirms, because that is the thing we will ask infrastructure for if a production
+station comes back NO-GO. And the backup set is still on the same virtual disk as the work: a
+power-off is safe, a re-provision is not, so copy /srv/microduck/backup off-box if there is any
+chance of the second.
 
- On the VM coming back — run this first (60 s)
-
- ```bash
-   cd ~/projects/microduck-gym && ./scripts/check-mempool.sh
- ```
-
- It prints GO / NO-GO and is the only thing that matters: can CUDA allocate inside a graph capture? It runs on the lab's own torch 2.11+cu130 + Warp 1.17 — I deliberately didn't let it use the host's other torch image, because that one has
- no sm_120 kernels and would have given a confidently wrong verdict. Full resume playbook: notes/STATE.md.
-
- One thing worth flagging about the UVM change
-
- Honest heads-up so you don't spend the outage on the wrong lever: UVM is already loaded here — nvidia_uvm module is in lsmod, and /dev/nvidia-uvm + /dev/nvidia-uvm-tools were present inside the container. Warp's "Is the UVM driver
- enabled?" line is a generic hint it prints whenever mempool detection fails. The hard evidence is one line: PYTORCH_ALLOC_CONF=backend:cudaMallocAsync fails with cudaErrorNotSupported on the very first allocation, which is a vGPU/driver
- capability limit (Product Brand: NVIDIA RTX Virtual Workstation, Virtualization Mode: VGPU, profile 96Q) rather than a missing guest module.
-
- So if the change you're making is on the host side — moving this VM to a passthrough/full-GPU profile or a physical card — that's exactly the fix, and the probe will confirm it in a minute. If it's just loading/enabling nvidia-uvm in the
- guest, I'd expect NO-GO, and options B (GB10) or C (cloud bare-metal) become the practical route to the P3 timing numbers.
-
- Nothing else is running that needs draining — no builds or training jobs in flight.
+Full detail: notes/STATE.md (resume playbook) and PROTOTYPE_SPEC.md §7a + §13 build log T+170..T+210.
+Nothing is running right now; nothing needs draining.
