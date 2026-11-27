@@ -27,10 +27,8 @@ import random
 
 import torch
 
-from isaaclab.envs import mdp as env_mdp
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import RewardTermCfg as RewTerm
-from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.sensors import ContactSensorCfg
 from isaaclab.utils import configclass
@@ -220,6 +218,22 @@ def corridor_progress(env) -> torch.Tensor:
     return robot_x.clamp(0.0, LANE_LENGTH) / LANE_LENGTH
 
 
+def wall_contact(env, sensor_name: str = "wall_contacts", threshold: float = 1.0) -> torch.Tensor:
+    """0 or 1 per env: is the duck touching a wall this step.
+
+    Deliberately not `isaaclab.envs.mdp.contact_forces`, which returns newtons above the threshold.
+    The first version used that and the forces are not small -- a 0.7 kg duck into a wall is tens of
+    newtons -- and mean reward fell from +24 to -274 within 82 iterations at 2,048 envs. A term that
+    dwarfs the task teaches a duck to stand still, so the penalty is bounded: contact costs a fixed
+    amount per second of contact, whatever the newtons.
+
+    Shape handling mirrors upstream's own collision termination (norm over the vector, then flatten
+    time and bodies and take `any`), because that is the one here that demonstrably works.
+    """
+    history = env.scene.sensors[sensor_name].data.net_normal_forces_w_history.torch
+    return (history.norm(dim=-1) > threshold).flatten(start_dim=1).any(dim=-1).float()
+
+
 class CorridorNavigationCommand(MicroDuckNavigationCommand):
     """Destination is the finish line, not a point sampled from a layout family.
 
@@ -359,14 +373,15 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
 
         self.terminations.field_boundary = DoneTerm(func=lane_exit, time_out=True)
         self.terminations.obstacle_collision = DoneTerm(func=mdp.obstacle_collision)
-        # contact_forces returns newtons above the threshold, undt-cancelled: weight -2.0 makes a
-        # sustained 10 N scrape cost about 20 per second of contact, which is loud next to progress
-        # but is not the -30 cliff a collision carries. Read it back with tb-terms.py after a run
-        # rather than trusting that arithmetic.
+        # Bounded, not newtons -- see wall_contact. -2.0 per second of contact against a reward that
+        # ends up around +30 is a firm discouragement rather than a wall of pain, and unlike the
+        # -30 failure cliff it does not end the episode. Confirmed by reading wall_touch back out of
+        # TensorBoard after a short run, because the last time I trusted this arithmetic it was wrong
+        # by an order of magnitude.
         self.rewards.wall_touch = RewTerm(
-            func=env_mdp.contact_forces,
+            func=wall_contact,
             weight=-2.0,
-            params={"threshold": 1.0, "sensor_cfg": SceneEntityCfg("wall_contacts")},
+            params={"sensor_name": "wall_contacts", "threshold": 1.0},
         )
 
         # 7. The lane is 1.2 m wide, so 14 m of env spacing is generous; keep it, because the props
