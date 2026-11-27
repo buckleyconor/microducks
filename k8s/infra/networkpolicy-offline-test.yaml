@@ -1,0 +1,34 @@
+# R4 — "no egress at event time" acceptance test, expressed the way production would express it.
+#
+# Why a NetworkPolicy and not iptables on the host: the claim being tested is that a station can run
+# with no internet, and the thing the event will actually have is a restricted cluster. A host-level
+# iptables rule proves something about this VM; a NetworkPolicy proves something about the design, and
+# the same YAML applies on Charmed K8s.
+#
+# Deliberate scopes:
+#   * Egress only, and only for the station pod. Nothing here touches the registry or TensorBoard.
+#   * DNS stays allowed. Cutting DNS would "pass" a different test (name resolution) and would also
+#     break in-cluster service discovery, which is not the condition under the event tent.
+#   * Nothing else is allowed: not S3, not PyPI, not nvcr. If the run needs any of those at run time,
+#     this is where it finds out — which is the point, since every asset-staging claim in the spec was
+#     written before a training run had ever completed here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: station-offline-test
+  namespace: microduck-gym
+  annotations:
+    microduck.gym/purpose: "R4 no-egress acceptance test; applied and removed by scripts/offline-check.sh"
+spec:
+  podSelector:
+    matchLabels:
+      app: microduck-station
+  policyTypes:
+    - Egress
+  egress:
+    # Ports-only, with `to` deliberately OMITTED: omitted means "any destination on these ports".
+    # An empty `to: []` is not the same thing and risks a policy that permits nothing, which would
+    # break DNS and make the test measure name resolution instead of egress.
+    - ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}

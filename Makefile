@@ -12,7 +12,7 @@ K                 := microk8s kubectl
 PROFILE           ?= station-full          # station-full = 4096 envs (D6); station-gui = concurrent GUI
 ITERATIONS        ?= 500                    # overwritten by calibration results (P3)
 
-.PHONY: registry image station check shell tb services svc-check train calibrate lint mempool backup help
+.PHONY: registry image station check shell tb services svc-check offline-check mirror train calibrate lint mempool backup help
 
 help:
 	@echo "make registry   deploy/refresh the in-cluster image registry (D7)"
@@ -25,6 +25,8 @@ help:
 	@echo "make tb         port-forward TensorBoard to :6006 (one session, dev only)"
 	@echo "make services   deploy TensorBoard + Ingress so every station's curves are viewable (P4)"
 	@echo "make svc-check  P4 exit criteria: route serves run data, GPU returns after delete"
+	@echo "make offline-check  R4: prove play + train work with egress cut (~9 min)"
+	@echo "make mirror       (re)build the offline asset mirror inside the station (needs egress)"
 	@echo "make mempool    GO/NO-GO probe: can CUDA allocate inside a graph capture? (run after any GPU change)"
 	@echo "make backup     refresh /srv/microduck/backup (repo bundle, pinned checkout, PVC data, cluster state)"
 
@@ -65,6 +67,16 @@ services:
 
 svc-check:
 	./scripts/services-check.sh
+
+# Rebuild/audit the 21 MB asset mirror. Needs egress, so run it before the venue wifi does not.
+mirror:
+	$(K) -n $(NS) exec deploy/station -- bash /data/lab-scripts/fetch-mirror.sh
+
+# R4. Cuts the station's egress with a NetworkPolicy, PROVES it is cut, then plays and trains.
+# Control-probing first is the whole point: a blocking rule that silently does nothing would otherwise
+# report "offline run succeeded" for a run that was online the whole time.
+offline-check:
+	./scripts/offline-check.sh
 
 # The gate that stopped P1/P3: MicroDuck's mjwarp backend allocates during CUDA graph capture.
 # ~60 s, and it uses the lab's own torch+warp rather than a wheel that may not even run on

@@ -99,6 +99,14 @@ spec:
           env:
             - {name: ACCEPT_EULA, value: "Y"}
             - {name: OMNI_KIT_ACCEPT_EULA, value: "YES"}
+            # R4 (measured, not assumed): without this, the duck itself is fetched from
+            # omniverse-content-production S3 at every start-up — `isaaclab play` with egress denied
+            # fails on microduck_walk_backlash.usd, and if the block is a packet DROP rather than a
+            # DNS failure it does not fail fast (a run sat in SYN_SENT for 15+ minutes). The mirror
+            # is 20 MB; build it with /data/lab-scripts/fetch-mirror.sh and `make check` asserts it.
+            # Unsetting this env restores upstream behaviour (remote asset root) — that is the
+            # documented knob, not a patch: isaaclab/utils/assets.py reads ISAACSIM_ASSET_ROOT.
+            - {name: ISAACSIM_ASSET_ROOT, value: /data/lab/asset-mirror}
             - {name: ISAACSIM_PATH, value: "/workspace/isaaclab/_isaac_sim"}
             - {name: ISAACLAB_PATH, value: "/workspace/isaaclab"}
             # DEV ONLY (decision D4: local X for the prototype). Removed in production, where

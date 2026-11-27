@@ -74,3 +74,9 @@ Nothing is running right now; nothing needs draining.
    (no GPU, PVC read-only) and ./scripts/services-check.sh asserts 9 things including that the GPU
    comes back after the station is deleted. 9 PASS / 0 FAIL, station back to 15/15 after.
 Full current state: notes/STATE.md.
+5. R4 WAS NOT SATISFIED until now: the DUCK ITSELF (microduck_walk_backlash.usd) and the pretrained
+   walker were fetched from S3 on every start-up. Under a DROP-style egress block that is not an
+   error, it is a 15-minute hang (SYN_SENT) - and the plausible-looking suspect, Omniverse Hub
+   respawning, was a red herring. Fixed with upstream's documented ISAACSIM_ASSET_ROOT pointing at a
+   21 MB mirror on the PVC (make mirror; make check now asserts it, 20 PASS). Offline play + train is
+   verified: ./scripts/offline-check.sh, 11 PASS. Any new asset must be added to fetch-mirror.sh.

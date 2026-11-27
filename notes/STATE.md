@@ -19,8 +19,12 @@ sudo microk8s start                      # if it did not autostart
 microk8s kubectl wait --for=condition=Ready pods --all-namespaces --all --timeout=600s
 cd ~/projects/microduck-gym
 make mempool                             # GO / NO-GO in ~60 s — run it, do not reason about it
-make check                               # 15 assertions
+make check                               # 20 assertions, incl. the offline asset mirror
+./scripts/services-check.sh              # 9 assertions: TensorBoard route + GPU return
 ```
+
+Verification suite in ascending cost: `make check` (20) → `./scripts/services-check.sh` (9, restarts
+the station) → `./scripts/offline-check.sh` (11, ~9 min, cuts egress and runs play + train).
 
 **Why the probe is still step one.** The GPU provisioning text did *not* change between NO-GO and
 GO: before and after the host fix, `nvidia-smi -q` says `DC-96Q`, *RTX Virtual Workstation*,
@@ -42,6 +46,7 @@ says what was and was not recorded about the fix).
 | P1 video | `/data/lab/videos/IsaacContrib-Velocity-Rough-MicroDuck_backlash_clip_0001.mp4` (1080p, 60 fr, 50 fps) and a copy at `logs/p1-walker-smoke.mp4` |
 | P3 data | `/data/lab/logs/calibration.tsv`, snapshot in git: [`calibration-2026-11-27.tsv`](calibration-2026-11-27.tsv) |
 | TensorBoard | `http://192.0.2.10:30093/tensorboard/` (Traefik NodePort), Deployment `microduck-gym/tensorboard`, no GPU, PVC read-only. `make services` to deploy, `./scripts/services-check.sh` (9 assertions) to prove it |
+| Asset mirror | `/data/lab/asset-mirror` (21 MB on the PVC): both MicroDuck robot USDs + the walker checkpoint, laid out like the Nucleus tree, selected by `ISAACSIM_ASSET_ROOT` in the station manifest. Audit: `microk8s kubectl -n microduck-gym exec deploy/station -- bash /data/lab-scripts/fetch-mirror.sh` |
 | Backups | `/srv/microduck/backup/` — **on this same disk**, see §5 |
 
 Pins that must not drift: Isaac Lab `exp/microduck` @ `802b8d5daa12b42c48ee205de506a07b08d412c1`,
@@ -71,6 +76,13 @@ Isaac Sim `6.2.0`, SimReady `9d4556bfe80868c1d27a7ba1c2774e63e8cedd`, task
   falling back — keep the best band, not the last checkpoint. Its reward mostly lives outside
   `Episode_Reward/*`, so `read-tb.py` reads rsl_rl's console curve now. **D2 was retained anyway;**
   the open question this creates is R11 (what is P2b for under D2?).
+* **Offline works now, and did not before.** With egress cut, `isaaclab play` used to **hang**: the
+  robot USD and the walker checkpoint were fetched from S3 on *every* run, and under a DROP-style
+  block that is a 15-minute stall in `SYN_SENT`, not an error (spec X14 — and no, it is not Omniverse
+  Hub, which was the plausible-looking suspect and a dead end). `ISAACSIM_ASSET_ROOT` now points at a
+  21 MB mirror on the PVC; offline play + train is asserted by `./scripts/offline-check.sh` (11 PASS).
+  **Any new asset goes into `scripts/fetch-mirror.sh` and the offline check gets re-run** — a partial
+  mirror breaks runs even *with* egress, which is why `make check` asserts it.
 
 ## 4. Open items, in the order that unblocks the most
 
@@ -90,9 +102,9 @@ Isaac Sim `6.2.0`, SimReady `9d4556bfe80868c1d27a7ba1c2774e63e8cedd`, task
 4. **P5 — the 60-minute dry run** against the real agenda, plus fallback recordings for anything that
    cannot be redone live. Everything it needs now exists: a working physics run, a served TensorBoard,
    and measured timings to put next to each agenda line.
-5. **R4 no-egress acceptance test.** Every "we are offline-complete" claim predates a working training
-   run. Cut egress and prove a play + train still succeed; ~30 min, and it is the difference between
-   an offline claim and a measured one.
+5. **R4 — done and guarded.** `./scripts/offline-check.sh` proves play + train with egress cut
+   (11 PASS) and `make check` asserts the mirror. Ongoing duty: new assets → `fetch-mirror.sh` →
+   re-run the offline check.
 5. Optional experiment: pin `usd-core` to a 25.11-series build and re-run `gui-proof.sh`. Only worth
    the time if someone wants D5 option A back; it would be an upstream-shaped fix in our overlay.
 6. Housekeeping: registry still serves stale tags `-802b8d5`, `-802b8d5d`, `-r2`, `-r2-stage1`;

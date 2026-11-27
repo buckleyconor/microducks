@@ -72,8 +72,34 @@ for p in /workspace/isaaclab/.pretrained_checkpoints /workspace/isaaclab/logs /w
   if [ "$d" = "$lab_dev" ]; then ok "on the station volume: $p"; else bad "CONTAINER LAYER (will be lost on restart): $p"; fi
 done
 
-head_ "8. Cache warmth / offline readiness (R4)"
-du -sh /root/.cache/ov /isaac-sim/kit/data 2>/dev/null | sed 's/^/  /' || true
+head_ "8. Offline readiness: the asset mirror (R4)"
+# This section exists because "assets staged" used to mean "props staged", while the DUCK was
+# still fetched from S3 on every run. Measured by scripts/offline-check.sh: with egress denied,
+# play fails on microduck_walk_backlash.usd, and when the block is a DROP rather than a DNS
+# failure it does not fail fast — the run sat in SYN_SENT for 15+ minutes.
+MIRROR="${ISAACSIM_ASSET_ROOT:-}"
+if [ -z "$MIRROR" ]; then
+  bad "ISAACSIM_ASSET_ROOT is unset — runs will fetch the robot from S3 at start-up"
+else
+  ok "ISAACSIM_ASSET_ROOT=$MIRROR"
+  for rel in Isaac/IsaacLab/Robots/PollenRobotics/MicroDuck/microduck_walk.usd \
+             Isaac/IsaacLab/Robots/PollenRobotics/MicroDuck/microduck_walk_backlash.usd \
+             Isaac/IsaacLab/PretrainedCheckpoints/rsl_rl/IsaacContrib-Velocity-Rough-MicroDuck_backlash_newtonmjwarp_none_rsl_rl.pt; do
+    f="$MIRROR/$rel"
+    if [ -s "$f" ]; then
+      ok "mirrored $(du -h "$f" | cut -f1)  ${rel##*/}"
+    else
+      bad "MISSING from mirror: $rel — a partial mirror breaks runs even WITH egress; rebuild with /data/lab-scripts/fetch-mirror.sh"
+    fi
+  done
+  # The mirror must be on the volume, not the container layer (same trap as 7b).
+  if [ "$(stat -c %d "$MIRROR" 2>/dev/null)" = "$(stat -c %d /data/lab 2>/dev/null)" ]; then
+    ok "mirror is on the station volume"
+  else
+    bad "mirror is on the CONTAINER LAYER — it dies with the pod and every run re-downloads"
+  fi
+  du -sh "$MIRROR" /root/.cache/ov 2>/dev/null | sed 's/^/  /' || true
+fi
 
 head_ "Summary"
 echo "  PASS=${pass} FAIL=${fail}"

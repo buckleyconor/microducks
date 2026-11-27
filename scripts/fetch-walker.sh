@@ -38,8 +38,15 @@ set -e
 echo
 echo "== artifacts landed where? =="
 echo "-- collected videos (in $OUT) --"
-mapfile -t NEW_VIDEOS < <(find /workspace/isaaclab -name '*.mp4' -newer "$MARKER" -printf '%T@ %p\n' 2>/dev/null \
-  | sort -rn | awk '{print $2}')
+# Roots to search for mp4s. /workspace/isaaclab is the default, but the recorder writes next to the
+# CHECKPOINT, and with ISAACSIM_ASSET_ROOT pointing at the offline mirror the checkpoint lives under
+# the mirror — so searching only the repo tree silently misses every offline run's video, and this
+# script would then report a successful play as "recorded nothing".
+SEARCH_ROOTS=(/workspace/isaaclab "${ISAACSIM_ASSET_ROOT:-/data/lab/asset-mirror}")
+mapfile -t NEW_VIDEOS < <(
+  for r in "${SEARCH_ROOTS[@]}"; do
+    [ -d "$r" ] && find "$r" -name '*.mp4' -newer "$MARKER" -printf '%T@ %p\n' 2>/dev/null
+  done | sort -rn | awk '{print $2}')
 for v in "${NEW_VIDEOS[@]}"; do
   dest="$OUT/${TASK}_${PRESET}_$(basename "$v")"
   cp -f "$v" "$dest" && echo "  $(du -h "$dest" | cut -f1)  $dest  (from $v)"
@@ -48,7 +55,7 @@ done
 echo "-- cached pretrained checkpoints --"
 # No -maxdepth: the S3-derived cache path is deeper than any fixed depth we'd guess, and a
 # shallow limit made a successful walker fetch look like an empty cache.
-find /workspace/isaaclab/.pretrained_checkpoints -type f \
+find /workspace/isaaclab/.pretrained_checkpoints "${ISAACSIM_ASSET_ROOT:-/data/lab/asset-mirror}" -type f \
   \( -name '*.pt' -o -name '*.onnx' -o -name '*.json' \) -printf '%10s  %p\n' 2>/dev/null | tail -10 || \
   echo "  (no .pretrained_checkpoints tree yet)"
 echo "-- exported ONNX (deployable form) --"
