@@ -30,14 +30,23 @@ column -t -s $'\t' /data/lab/logs/calibration.tsv 2>/dev/null || cat /data/lab/l
 
 echo
 echo "=================== iterations affordable in ${BUDGET_SECONDS}s ==================="
+# Columns: 5 num_envs, 7 wall, 8 train_seconds, 9 s/iter, 10 startup, 11 peak MiB, 12 rc.
+# The budget is charged for start-up once, then spent at steady state -- a participant's 20-minute
+# block pays for Isaac Sim coming up before any iteration lands.
 awk -F'\t' -v budget="$BUDGET_SECONDS" '
-  NR>1 && $10=="0" && $8+0>0 {
-    envs=$5; spi=$8+0; iters=budget/spi; steps=envs*iters
-    printf "  %6s envs  %6.2f s/iter  -> %6.0f iters in budget   (%9.0f env-steps)   peak %5.1f GiB\n",
-           envs, spi, iters, steps, $9/1024
+  NR==1 { next }
+  $12=="0" && $9+0>0 {
+    envs=$5; spi=$9+0; startup=$10+0; wall=$7+0
+    iters=(budget-startup)/spi; steps=envs*iters
+    printf "  %6s envs  %6.2f s/iter  start %3ss  -> %6.0f iters in budget  (%9.0f env-steps)  peak %5.1f GiB\n",
+           envs, spi, startup, iters, steps, $11/1024
     if (best=="" || steps>beststeps) { beststeps=steps; best=envs" envs x "int(iters)" iters" }
+    rows++
   }
-  END { if (best!="") printf "\n  highest-throughput cell inside budget: %s\n", best }
+  END {
+    if (!rows) { print "  no passing rows -- every cell failed, see the log above"; exit }
+    if (best!="") printf "\n  highest-throughput cell inside budget: %s\n", best
+  }
 ' /data/lab/logs/calibration.tsv
 
 echo

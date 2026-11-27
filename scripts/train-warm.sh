@@ -93,21 +93,47 @@ ELAPSED=$(( $(date +%s) - START ))
 echo
 echo "== run finished rc=${RC} in ${ELAPSED}s  (${NUM_ENVS} envs x ${MAX_ITERATIONS} iters)"
 echo "   monitor: $MON"
+
+# Peak VRAM. Two bugs lived here: awk had no input file (it read empty stdin and reported 0),
+# and the GiB conversion used bc, which is NOT installed in the station image -- under set -e
+# that killed the script before the calibration row was written, so a whole matrix run
+# produced a header-only table. awk does both jobs and needs no new package.
 PEAK_MIB=0
 if [ -s "$MON/vram.csv" ]; then
-  PEAK_MIB=$(awk -F', ' 'NR>1{gsub(/ MiB/,"",$2); if($2+0>max) max=$2+0} END{printf "%d", max}')
-  printf "   peak VRAM: %.1f GiB\n" "$(bc -l <<< "${PEAK_MIB}/1024")"
+  PEAK_MIB=$(awk -F', ' '{gsub(/ MiB/,"",$2); if($2+0>max) max=$2+0} END{printf "%d", max+0}' "$MON/vram.csv")
+  awk -v m="$PEAK_MIB" 'BEGIN{printf "   peak VRAM: %.1f GiB\n", m/1024}'
 fi
+
+# rsl_rl prints its own "Training time: N seconds", measured after the app and the
+# environment exist. The wall clock above also contains ~60-90 s of Isaac Sim start-up, which
+# is real but paid once per session -- conflating the two is what makes an extrapolation to the
+# event's 15-18 min training block wrong in both directions.
+TRAIN_SECONDS="$(grep -oE 'Training time: [0-9.]+ seconds' "$MON/train.log" 2>/dev/null | tail -1 | grep -oE '[0-9.]+' || true)"
+[ -n "$TRAIN_SECONDS" ] || TRAIN_SECONDS="$ELAPSED"
+STARTUP_SECONDS=$(awk -v w="$ELAPSED" -v t="$TRAIN_SECONDS" 'BEGIN{d=w-t; printf "%.0f", (d>0)?d:0}')
+awk -v t="$TRAIN_SECONDS" -v s="$STARTUP_SECONDS" -v n="$MAX_ITERATIONS" \
+  'BEGIN{printf "   steady-state: %.2f s/iter over %s iters (app start-up: %s s, excluded)\n", t/n, n, s}'
 RUN_DIR="$(ls -1td ${RUN_ROOT}/*/ 2>/dev/null | head -1)"
 echo "   newest run: ${RUN_DIR}"
 
+
 # Machine-readable line for the calibration table (P3). Appended to the persistent volume
 # so results survive pod deletion and can be diffed across image rebuilds.
+# Columns 7/8/9/10 are deliberate: wall (what a participant waits for), train-only (what the
+# 15-18 min block actually consumes), s/iter from the train-only number, and start-up as its own
+# figure so nobody has to guess whether a cell was slow or the app just booted.
 TSV=/data/lab/logs/calibration.tsv
-[ -f "$TSV" ] || printf 'date\ttask\tpreset\tprofile\tnum_envs\titerations\tseconds\tsec_per_iter\tpeak_vram_mib\trc\trun_dir\n' > "$TSV"
-SEC_PER_ITER=$(bc -l <<< "scale=3; ${ELAPSED}/${MAX_ITERATIONS}")
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+HEADER='date\ttask\tpreset\tprofile\tnum_envs\titerations\twall_seconds\ttrain_seconds\tsec_per_iter\tstartup_seconds\tpeak_vram_mib\trc\trun_dir'
+if [ -f "$TSV" ] && [ "$(head -1 "$TSV")" != "$(printf "$HEADER")" ]; then
+  # Old schema (the 11-column version predates the start-up split). Rotating it aside beats
+  # appending rows that would be read through the wrong column names.
+  mv "$TSV" "${TSV}.old-$(date -u +%Y%m%dT%H%M%SZ)"
+fi
+[ -f "$TSV" ] || printf "$HEADER\n" > "$TSV"
+SEC_PER_ITER=$(awk -v t="$TRAIN_SECONDS" -v n="$MAX_ITERATIONS" 'BEGIN{printf "%.3f", t/n}')
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TASK" "$PRESET" "$PROFILE" \
-  "$NUM_ENVS" "$MAX_ITERATIONS" "$ELAPSED" "$SEC_PER_ITER" "$PEAK_MIB" "$RC" "${RUN_DIR}" >> "$TSV"
+  "$NUM_ENVS" "$MAX_ITERATIONS" "$ELAPSED" "$TRAIN_SECONDS" "$SEC_PER_ITER" "$STARTUP_SECONDS" \
+  "$PEAK_MIB" "$RC" "${RUN_DIR}" >> "$TSV"
 echo "   recorded in $TSV"
 exit "$RC"
