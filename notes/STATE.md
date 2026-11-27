@@ -60,15 +60,26 @@ Isaac Sim `6.2.0`, SimReady `9d4556bfe80868c1d27a7ba1c2774e63e8cedd`, task
   terrain curriculum drifts *down* at 4,096. `read-tb.py` now sums `Episode_Reward/*` (this rsl_rl
   build logs no `mean_reward` tag) and prints the tail, because "first → last" alone makes an
   estimator warming up look like learning.
+* **The obstacle task, measured for the revisit** (`IsaacContrib-ObstacleAvoidance-Flat-MicroDuck`,
+  2,048 envs × 80, from zero over the frozen walker): 4.24 s/iter, **30.3 GiB** VRAM, GPU utilisation
+  median **32%**, reward bands -19.6 → +23.8, episode length 117 → 870, but peaking at band 5 of 8 and
+  falling back — keep the best band, not the last checkpoint. Its reward mostly lives outside
+  `Episode_Reward/*`, so `read-tb.py` reads rsl_rl's console curve now. **D2 was retained anyway;**
+  the open question this creates is R11 (what is P2b for under D2?).
 
 ## 4. Open items, in the order that unblocks the most
 
-1. **Decide what the 15–18 min training block optimises** (spec §12.6 / R9). A warm start on
-   `backlash` is measurably a no-op. Candidates in order: fine-tune on the participant's own course
-   (needs item 2), a harder preset with visible headroom, or downgrade training to a demo.
-2. **P2b — course-spec loader** (~120 lines over upstream `spawn_fixed_prop` + the 8 obstacle slots).
-   It is now the critical path twice over: it is the front-end's backend (D5 option B) *and* the only
-   training objective that can produce a visible delta.
+1. **R11 — what is the course-spec loader for, now that D2 is retained?** Measured facts behind it:
+   the velocity task (D2) composes procedural terrain and spawns **no** props, so a dragged course
+   cannot influence its training; the obstacle task has the 8 slots + `spawn_fixed_prop` and does
+   learn in the budget (§7a). So P2b is either play/visualisation value under D2, or the argument for
+   revisiting D2. Decide before it is built, because the ~120 lines are the same either way but what
+   they *prove* is not.
+2. **P2b — course-spec loader.** Integration surface is better than expected: the obstacle field is
+   configured as plain `EventTerm` params (`layout`, `layout_weights`, `spacing_scale`, `jitter`,
+   `shuffle_groups`) over 8 named cells and 9 layout families, and the CLI takes path-targeted
+   overrides — so a course spec can be a dict of params rather than a fork of the task. There is even
+   a cheaper first tier: participants pick a layout family + spacing + which prop sits in which cell.
 3. **Written confirmation of production GPU provisioning** — the failure mode is invisible to
    `nvidia-smi`, so ask for the probe result per station, not the spec.
 4. P4 (TensorBoard + Ingress, GPU-return-after-delete), P5 (60-min dry run, fallback recordings).

@@ -2,3 +2,5 @@ date	task	preset	profile	num_envs	iterations	wall_seconds	train_seconds	sec_per_
 2026-11-27T08:50:24Z	IsaacContrib-Velocity-Rough-MicroDuck	backlash	station-full	1024	80	157	114.6	1.432	42	2264	0	/workspace/isaaclab/logs/rsl_rl/microduck_velocity_rough_backlash_symmetry/
 2026-11-27T08:53:32Z	IsaacContrib-Velocity-Rough-MicroDuck	backlash	station-full	2048	80	188	143.04	1.788	45	3128	0	/workspace/isaaclab/logs/rsl_rl/microduck_velocity_rough_backlash_symmetry/
 2026-11-27T08:57:04Z	IsaacContrib-Velocity-Rough-MicroDuck	backlash	station-full	4096	80	212	161.29	2.016	51	4904	0	/workspace/isaaclab/logs/rsl_rl/microduck_velocity_rough_backlash_symmetry/
+2026-11-27T09:11:22Z	IsaacContrib-ObstacleAvoidance-Flat-MicroDuck	backlash	station-full	2048	80	377	338.87	4.236	38	31020	0	/workspace/isaaclab/logs/rsl_rl/microduck_obstacle_avoidance_tof_flat_backlash/
+2026-11-27T09:30:39Z	IsaacContrib-ObstacleAvoidance-Flat-MicroDuck	backlash	station-full	2048	240	996	959.21	3.997	37	31020	0	/workspace/isaaclab/logs/rsl_rl/microduck_obstacle_avoidance_tof_flat_backlash/

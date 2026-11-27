@@ -114,9 +114,13 @@ warm start stays comparable to NVIDIA's reference behaviour.
    *was* measured headless: 4,096 envs = 2.02 s/iter and **4.8 GiB** peak against 96 GiB, so the
    "option A costs throughput" worry was never going to bite on VRAM — it would have cost *startup
    time and attention*, which is a usability argument for B, not a capacity one.
-2b. **P3 raised a harder one for this note.** Fine-tuning the pretrained walker on `backlash` shows
-   **no** reward improvement in 80 iterations at any env count (spec §7a) — so the measurable-outcome
-   design above depends on the course itself being what the duck has to learn. That makes the P2b
-   loader the most important item in this document, not a preliminary.
+2b. **P3 raised a harder one, and D2 was retained anyway.** Fine-tuning the pretrained walker on
+   `backlash` shows **no** reward improvement in 80 iterations at any env count (spec §7a/R9), while
+   the obstacle task — the one that actually consumes a built course — learns visibly in the same
+   budget (§7a). Keeping D2 has a consequence this note should state plainly (**R11**): the 8 named
+   obstacle slots and `spawn_fixed_prop` live in `microduck_obstacle`, and the velocity task's scene
+   is procedural terrain with **no** prop spawn. So under D2, a dragged course cannot influence
+   training. P2b is still worth building, but its purpose is now either play-side (participants see
+   and share the course their duck walks) or the reason to revisit D2 — not both at once.
 3. **P2b:** loader proof that a hand-written course actually changes duck behaviour (a prop dead
    ahead, same seed, props present vs absent) — if this does not show an effect, no front-end saves us.

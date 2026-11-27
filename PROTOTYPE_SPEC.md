@@ -3,7 +3,8 @@
 **Target:** this box (single Ubuntu 24.04 VM + RTX PRO 6000 Blackwell, MicroK8s) as one lab station
 **Production:** Charmed Kubernetes cluster, RTX PRO 6000 GPUs (+ separate GB10 stations)
 **Status:** v0.3 — decisions D1–D9 taken (§11); **P0, P1, P2a, P3 done** (§6). Physics is unblocked
-(X11 resolved); the open problem is now scope, not infrastructure (§7a, R9). Latest build log: T+210.
+(X11 resolved); the open problem is scope, not infrastructure (R9 accepted with D2, R11 open). Latest
+build log: T+235.
 **Base doc:** `microduck_deployment_guide_rtxpro6000.md` (the "guide")
 
 ---
@@ -171,6 +172,23 @@ participant builds (P2b), where the walker starts failing and reward has somewhe
 `backlash` + 80 iterations would produce a run that finishes on time, draws a flat line on
 TensorBoard, and teaches nothing about why.
 
+**Measured alternative, archived for the revisit (D2 was retained anyway).**
+`IsaacContrib-ObstacleAvoidance-Flat-MicroDuck` — a nav policy (3 velocity commands from an 8×8 ToF
+history) trained **from zero** over the frozen walker, which loads `exported/policy.pt`, i.e. the
+file P1 already produces. At 2,048 envs × 80 iters: **4.24 s/iter, 30.3 GiB VRAM, GPU utilisation
+median 32% / max 37%**, and the curve moves — reward banded by 10 iterations went
+-19.6, -28.7, -15.3, -4.3, **+23.8**, +20.3, +7.4, +3.1 while mean episode length went
+117 → 870. Three things to carry forward: (a) reward **peaked at band 5 of 8 and fell back**, so the
+final checkpoint is not the best one and any participant run should keep the best-banded checkpoint,
+not the last; (b) 30 GiB against 96 GiB and 32% utilisation means this task is per-step-overhead
+bound, so 4,096 envs would cost ~2× the VRAM for little more throughput, and 2,048 is the right
+profile here (D6's 4,096 is a *velocity-task* conclusion); (c) most of the task's reward lives
+outside `Episode_Reward/*` — the terms sum to -0.45 where rsl_rl's console says +7.5, which is why
+`read-tb.py` now reads the console curve rather than trusting the tag sum. A **second cell at the real
+block length** (2,048 envs × 240 iters, 996 s ≈ 16.6 min wall, so it *fits* the 15–18 min slot) shows
+the 80-iteration dip was a local wobble: bands -22.1, 12.7, 5.3, 9.3, 11.6, 15.5, 21.3, 18.8 with mean
+episode length 246 → 830.
+
 ## 8. Acceptance criteria (maps guide §6)
 
 Container: `nvidia-smi` ✓, RTX renderer = RTX PRO 6000 ✓, `list_envs` shows MicroDuck train+play ✓,
@@ -201,7 +219,8 @@ Docs: every pin in §4 reproducible from `make` targets; deviations §3 reflecte
 | R6 | Only 2 GiB swap; a 4k-env OOM kills the run, not the box, but host RAM spikes with 16k envs | cap at 4,096 in configs; add `ulimit`/memory requests on the pod |
 | R7 | ~~Stale nvcr.io credential~~ | **closed** — removed in P0; verified pulls still succeed anonymously with no credentials at all |
 | **R8** | ~~vGPU provisioning blocks the physics engine entirely~~ | **closed 2026-11-27** — fixed from the hypervisor: an **advanced VM setting in vSphere that exposes CUDA memory pools** to the guest. Nothing in the guest was touched, which is exactly why every in-guest diagnostic reads the same on both sides of the fix. It is a **per-VM checkbox, not a provisioning class**, so a fleet of identical vGPU VMs can be a mix of GO and NO-GO. The ask for production is therefore: set the flag on every station VM, then prove it with `make mempool` — `nvidia-smi` and the guide's §4 checklist are not evidence |
-| **R9** | **A warm-start fine-tune shows no improvement** (§7a): 80 iterations of `backlash` on the converged walker draws a flat line, so the event's centrepiece looks like a no-op to every participant watching TensorBoard | Agenda/decision needed (§12.6): point the 15-minute block at a task the pretrained policy is bad at — the participant-built course (P2b) is the intended one. Interim fallback if P2b slips: run on a *harder* preset/terrain so the baseline is visibly below its ceiling |
+| **R9** | **A warm-start fine-tune shows no improvement** (§7a): 80 iterations of `backlash` on the converged walker draws a flat line, so the event's centrepiece looks like a no-op to every participant watching TensorBoard | **OPEN BY DECISION** — D2 retained. Accepted consequence: the training block demonstrates the *mechanics* (warm start, TensorBoard, ONNX export) and cannot demonstrate learning. Mitigations if it becomes a problem, in order: harder preset/terrain so there is headroom; point it at the obstacle task, which measurably learns (§7a, last paragraph); or shorten training and spend the time on course design |
+| R11 | Under D2, the drag-and-drop course (D5, the biggest work item) has **no effect on training** — the velocity task has no obstacle surface at all | Either scope the course to play/visualisation only (participants see their course, the duck walks terrain), or re-open D2. Do not let both decisions stand unexamined: P2b's cost is justified by the obstacle task, not by D2 |
 | R10 | The GUI no-go (X13) is an *image* defect, so it will also hit production WebRTC stations if option A is chosen later | Decide D5 option B (web designer) as the shipped front-end; re-prove with `gui-proof.sh` only if `usd-core` gets pinned |
 
 ## 11. Decisions taken (was: open decisions)
@@ -209,11 +228,11 @@ Docs: every pin in §4 reproducible from `make` targets; deviations §3 reflecte
 | ID | Question | **Decision** | Consequence in this build |
 |---|---|---|---|
 | D1 | Runtime path | **MicroK8s only, from the start** | Docker demoted to *builder*; image is pushed to the in-cluster registry; every probe runs inside a pod; phase plan re-cut (§6) |
-| D2 | Participant task | **Warm-start the walker** | `IsaacContrib-Velocity-Rough-MicroDuck` + `presets=backlash`; ToF obstacle-avoidance demoted to stretch content |
+| D2 | Participant task | **Warm-start the walker** *(retained 2026-11-27 after measuring the alternative; revisit if R9 stays unacceptable)* | `IsaacContrib-Velocity-Rough-MicroDuck` + `presets=backlash`; ToF obstacle-avoidance demoted to stretch content. **Consequence now measured, not theoretical:** the velocity task's scene is procedural terrain only (`rough_env_cfg.py` composes terrain proportions — no `spawn_fixed_prop`, no obstacle cells, no SimReady spawn), so under D2 a participant-dragged obstacle course has **no training consumer**. What a participant can actually change in D2 is terrain difficulty, which is a set of config numbers rather than something drag-and-drop expresses. The measured alternative (§7a) is recorded so revisiting costs a re-read, not a re-measurement |
 | D3 | Secrets | **Build anonymous; delete stale credential** | done — `nvcr.io` entry removed from `~/.docker/config.json` (backup `/tmp/docker-config.backup.json`); no NGC key, no HF token anywhere in the build |
 | D4 | GUI | **WebRTC in production, local X for the prototype** | Prototype verdict recorded by `./scripts/gui-proof.sh`: the viewport **cannot** start in this image (X13), so local X stays a dead path. WebRTC in production is unaffected only if that image does not carry the same `usd-core`/hydra mismatch |
-| D5 | Course layout | **Participants get a drag-and-drop GUI, max control** | Becomes the biggest work item; decomposed in `notes/D5-course-layout.md`. Upstream gives us `spawn_fixed_prop` + 8 named obstacle slots, so the handoff is ~120 lines. **The P1 evidence came back against option A** (native Isaac Sim editor cannot start here, X13), so the web course designer is now the plan, not the recommendation |
-| D6 | Env count | **Start 4,096, land where calibration says, ship two profiles** | Calibration landed: **4,096 stays** (`station-full`) — 2.02 s/iter, 4.8 GiB, ~510 iters per 18-min block, and it is the highest-throughput cell (§7a). `station-gui` (2,048) is kept in `train-warm.sh` for a GUI that does not exist here; it is meaningless on this box and only relevant if X13 is fixed |
+| D5 | Course layout | **Participants get a drag-and-drop GUI, max control** | Becomes the biggest work item; decomposed in `notes/D5-course-layout.md`. Upstream gives us `spawn_fixed_prop` + 8 named obstacle slots, so the handoff is ~120 lines. **The P1 evidence came back against option A** (native Isaac Sim editor cannot start here, X13), so the web course designer is now the plan, not the recommendation. **Caveat added after D2 was retained (R11):** those 8 obstacle slots belong to the *obstacle* task; under D2 a course has no training consumer, so P2b's value is currently play/visualisation only |
+| D6 | Env count | **Start 4,096, land where calibration says, ship two profiles** | Calibration landed: **4,096 stays for D2's velocity task** (`station-full`) — 2.02 s/iter, 4.8 GiB, ~510 iters per 18-min block, highest-throughput cell (§7a). Note the number is task-specific: the obstacle task measured 4.0 s/iter at 2,048 with **30.3 GiB** and 32% GPU utilisation, so *that* one ships at 2,048. `station-gui` (2,048) stays in `train-warm.sh` for a GUI that does not start here (X13) |
 | D7 | Image flow | **Local registry mirror** | `k8s/infra/registry.yaml`, registry:2.8.3, 150 Gi PVC, NodePort 32000, blob deletion on; docker→registry→containerd round trip **verified** |
 | D8 | Scaling rehearsal | **Manifests only** | Pod spec is the unit (`nvidia.com/gpu: 1`, nodeSelector on `nvidia.com/gpu.present`); no GPU time-slicing — it would poison the timing data |
 | D9 | Scope today | **P0–P3** | P4/P5 (services, dry run, fallback videos) explicitly deferred |
@@ -227,7 +246,13 @@ Still open (asked, not yet answered): see §12.
 3. Is the event commercial (licensing posture for CC BY-NC-SA robot geometry)?
 4. Who owns the "starter stage" today — does an organizer `.usd` actually exist, or is upstream's code-sampled scene the starting point (D5)?
 5. Do stations need egress at event time (drives how much we bake into the image)?
-6. **New, and now blocking the agenda**: what does the 15–18 minute training block actually optimise, now that a warm start on `backlash` is measurably flat (§7a/R9)? Options, in the order I would try them: (a) fine-tune on the participant's own course (needs P2b), (b) fine-tune on a harder preset so there is headroom to climb, (c) drop the training block to a demo and spend the time on course design.
+6. ~~What does the 15–18 minute training block actually optimise?~~ **Answered 2026-11-27: D2 is
+   retained knowingly.** The block demonstrates the mechanics of a warm start (checkpoint loads,
+   TensorBoard fills, ONNX comes out) and, on `backlash`, cannot demonstrate learning (§7a/R9). The
+   obstacle task that would demonstrate it is measured and parked (§7a). The live question that
+   replaced it is R11: if the participant-built course cannot influence D2's training, what is P2b
+   for — training-adjacent play and visualisation, or is D2 reconsidered once the agenda is drafted
+   against real minutes?
 
 ## 13. Build log
 
@@ -258,4 +283,8 @@ Still open (asked, not yet answered): see §12.
 | T+195 | GUI proof, scripted (`scripts/gui-proof.sh`) | NO-GO, but not for the reason D5 feared. Container→X is healthy (socket, Xauthority, an actual X connect). kit dies loading `omni.hydra.rtx`: `libomni.usdMdl.so` missing, then `undefined symbol: pxrInternal_v0_25_11__…`. Cause pinned: venv `pxr` is **USD 26.8**, hydra plugins built for **USD 25.11**, and Isaac's own `python.sh` has **no** `pxr` — the venv's `usd-core` is Isaac's USD in this image (X13) |
 | T+200 | Calibration matrix, attempt 1 | All three cells ran to rc=0 and wrote **nothing**: `PEAK_MIB`'s awk had no input file, and the conversions used `bc`, which is not installed in the station image — under `set -e` that killed the script before the row was appended. Fixed with awk, and `wall` / `train` / `start-up` are now separate columns because rsl_rl's `Training time` excludes app boot |
 | T+205 | Calibration matrix, attempt 2 | 1,024 → 1.43 s/iter, 2.2 GiB; 2,048 → 1.79, 3.1 GiB; 4,096 → **2.02 s/iter, 4.8 GiB, ~510 iters per 18-min block** (§7a). D6 lands on 4,096 |
-| T+210 | Reward check (`read-tb.py`) | This rsl_rl build logs **no** `mean_reward` tag — only reward *terms* — so the script now sums `Episode_Reward/*` per iteration and prints the tail. Result: flat after iteration 2 in every cell, curriculum level **down** at 4,096 (2.68→2.64). "Did the warm start help?" answers **no, not on this task** → R9/§12.6 |
+| T+215 | Host fix identified | The mempool gate was opened from **vSphere advanced VM settings** (expose CUDA memory pools to the guest). No guest-side change, which is why every in-guest signature is identical either side of it — and why it is a **per-VM** flag, so a vGPU fleet can be a mix of GO and NO-GO stations |
+| T+220 | Task-vs-plan check, prompted by the intended content (pre-baked course → drag obstacles → train the walking duck to avoid them) | That is `IsaacContrib-ObstacleAvoidance-Flat-MicroDuck`, **not** D2: nav policy over a frozen walker (`agents/rsl_rl_ppo_cfg.py`, `mdp/actions.py`), loading `exported/policy.pt` — the exact file P1 produced. Registered obstacle field = 8 named cells (`mdp/events.py:OBSTACLE_CELLS`) + 9 layout families + jitter/spacing/shuffle as plain `EventTerm` params. **D2 was retained anyway**, which surfaced R11: the velocity task spawns terrain only, no props, so a course cannot influence its training |
+| T+225 | Obstacle task, first cell (2,048 envs × 80) | 4.24 s/iter, **30.3 GiB** VRAM, GPU utilisation **median 32% / max 37%** — the card is two-thirds idle, so this task is per-step-overhead bound and more envs buy little. Reward bands moved (-19.6 → +23.8) but peaked at band 5/8 and fell to 3.1, and the reward terms sum to -0.45 while the console says +7.5 → `read-tb.py` now reads rsl_rl's console curve, bands it, prints episode length, and flags when the peak band is not the last one |
+| T+230 | Obstacle task, full-block cell (2,048 envs × **240**) | **996 s wall (16.6 min) — fits the 18-minute block**, 4.00 s/iter, 30.3 GiB, start-up 37 s. Reward bands: -22.1, 12.7, 5.3, 9.3, 11.6, 15.5, 21.3, 18.8; mean episode length 246 → 830. So the 80-iteration "peak then decay" was a local wobble, not a trend: over a whole block this task climbs. Archived for the day D2 is revisited |
+| T+235 | GPU utilisation, corroborated from outside | The on-box sampler (median 32%, max 37%, VRAM flat at 30.3 GiB) matches what was seen watching the station by eye. Two consequences: D8's "no time-slicing" is protecting timing purity on a card that is 65% idle, and 4,096 envs on the obstacle task would cost ~2× VRAM (~60 GiB against 96) for little gain — D6's 4,096 is a **velocity-task** conclusion, obstacle ships at 2,048 |
