@@ -58,3 +58,19 @@ chance of the second.
 
 Full detail: notes/STATE.md (resume playbook) and PROTOTYPE_SPEC.md §7a + §13 build log T+170..T+210.
 Nothing is running right now; nothing needs draining.
+
+--- ADDENDUM, later the same day (supersedes parts of the above) ---
+1. Host fix identified: mempools were exposed via vSphere ADVANCED VM SETTINGS. It is a per-VM flag
+   and infra has confirmed the production station VMs will have it. Keep `make mempool` on the
+   load-in checklist anyway; nothing inside the guest reveals which state a VM is in.
+2. D2 (velocity warm start) RETAINED by decision. Consequence recorded as R11: the velocity task
+   spawns procedural terrain and no props, so a dragged obstacle course has no training consumer
+   under D2. Open question before P2b is built: is the course play-side, or is it the case for
+   reopening D2?
+3. The obstacle task, measured for that revisit: 2,048 envs x 240 iters = 16.6 min wall (fits the
+   15-18 min block), 30.3 GiB, GPU ~32% utilisation, reward bands -22.1 -> 18.8 and episode length
+   246 -> 830. It learns; the velocity warm start does not.
+4. P4 DONE: `make services` puts TensorBoard behind Traefik at http://192.0.2.10:30093/tensorboard/
+   (no GPU, PVC read-only) and ./scripts/services-check.sh asserts 9 things including that the GPU
+   comes back after the station is deleted. 9 PASS / 0 FAIL, station back to 15/15 after.
+Full current state: notes/STATE.md.

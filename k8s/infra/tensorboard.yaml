@@ -1,0 +1,93 @@
+# P4 — TensorBoard served from the station's own volume, plus the route to it.
+#
+# Why this exists: every participant run writes rsl_rl event files into the station PVC, and
+# "did my duck get better?" is only answerable if they can see the curve without a TA port-forward
+# (the old `make tb` path, which is one session at a time and invisible on a projector).
+#
+# Deliberate choices, each of which has already bitten someone on this project:
+#   * NO `nvidia.com/gpu` request. TensorBoard needs no GPU, and a service that takes the only GPU
+#     on the node stops the station from scheduling at all — the worst possible failure at an event.
+#   * The volume is mounted **read-only**. A viewer that can write into `logs/` can corrupt the
+#     run directory a training process is still appending to.
+#   * `__IMAGE__` is substituted by scripts/deploy-services.sh from the STATION manifest, the same
+#     single-source-of-truth rule `make image` follows. A hand-written tag here is how the station
+#     ended up in ErrImagePull on a tag that had never existed.
+#   * `--path_prefix` must match the Ingress path or every asset URL TensorBoard emits 404s behind
+#     the proxy, which presents as "the page loads but no graphs".
+#   * `--load_fast=false`: the CS data loader needs a gRPC route that a plain HTTP Ingress does not
+#     provide; without this TensorBoard serves an empty page and logs nothing useful.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tensorboard
+  namespace: microduck-gym
+  labels: {app: tensorboard}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}          # one reader of a single RWO volume
+  selector: {matchLabels: {app: tensorboard}}
+  template:
+    metadata: {labels: {app: tensorboard}}
+    spec:
+      # Reuses the station image because tensorboard==2.21.0 is already in its venv — no second
+      # image to build, mirror, or pin, and the viewer's TB version cannot drift from the writer's.
+      containers:
+        - name: tensorboard
+          image: __IMAGE__
+          imagePullPolicy: IfNotPresent
+          command: ["/opt/isaaclab-venv/bin/tensorboard"]
+          args:
+            - --logdir=/logs/rsl_rl
+            - --path_prefix=/tensorboard
+            - --host=0.0.0.0
+            - --port=6006
+            - --load_fast=false
+            - --reload_interval=30
+          securityContext:
+            runAsUser: 1000            # the PVC contents are uid 1000 (see station manifest notes)
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+          readinessProbe:
+            tcpSocket: {port: 6006}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests: {cpu: "200m", memory: 512Mi}
+            limits: {cpu: "2", memory: 2Gi}
+            # no nvidia.com/gpu — see the header
+          volumeMounts:
+            # subPath, not the whole volume: the viewer must not be able to browse props, walker
+            # checkpoints or the other PVC trees it has no business touching.
+            - {name: run-logs, mountPath: /logs, subPath: isaaclab-logs, readOnly: true}
+      volumes:
+        - name: run-logs
+          persistentVolumeClaim: {claimName: station-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tensorboard
+  namespace: microduck-gym
+spec:
+  selector: {app: tensorboard}
+  ports: [{port: 6006, targetPort: 6006}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tensorboard
+  namespace: microduck-gym
+spec:
+  # Traefik forwards the matched path unchanged, which is exactly what TensorBoard's --path_prefix
+  # expects; a StripPrefix middleware here would break it the other way.
+  ingressClassName: public          # microk8s' Traefik class; Charmed K8s will name its own
+  rules:
+    - http:
+        paths:
+          - path: /tensorboard
+            pathType: Prefix
+            backend:
+              service:
+                name: tensorboard
+                port: {number: 6006}

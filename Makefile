@@ -12,7 +12,7 @@ K                 := microk8s kubectl
 PROFILE           ?= station-full          # station-full = 4096 envs (D6); station-gui = concurrent GUI
 ITERATIONS        ?= 500                    # overwritten by calibration results (P3)
 
-.PHONY: registry image station check shell tb train calibrate lint mempool backup help
+.PHONY: registry image station check shell tb services svc-check train calibrate lint mempool backup help
 
 help:
 	@echo "make registry   deploy/refresh the in-cluster image registry (D7)"
@@ -22,7 +22,9 @@ help:
 	@echo "make shell      interactive bash in the station"
 	@echo "make train      warm-start fine-tune the walker (PROFILE, ITERATIONS)"
 	@echo "make calibrate  run the env-count x iterations timing matrix (P3)"
-	@echo "make tb         port-forward TensorBoard to :6006"
+	@echo "make tb         port-forward TensorBoard to :6006 (one session, dev only)"
+	@echo "make services   deploy TensorBoard + Ingress so every station's curves are viewable (P4)"
+	@echo "make svc-check  P4 exit criteria: route serves run data, GPU returns after delete"
 	@echo "make mempool    GO/NO-GO probe: can CUDA allocate inside a graph capture? (run after any GPU change)"
 	@echo "make backup     refresh /srv/microduck/backup (repo bundle, pinned checkout, PVC data, cluster state)"
 
@@ -50,8 +52,19 @@ train:
 calibrate:
 	$(K) -n $(NS) exec -it deploy/station -- bash /data/lab-scripts/calibrate.sh
 
+# Forwarded the *station* before, which only served 6006 if someone had hand-started tensorboard
+# inside the pod — otherwise it forwarded a port nobody was listening on and looked like success.
+# Now points at the real backend.
 tb:
-	$(K) -n $(NS) port-forward deploy/station 6006:6006
+	$(K) -n $(NS) port-forward svc/tensorboard 6006:6006
+
+# P4. Image reference is injected from the station manifest (see scripts/deploy-services.sh) so the
+# viewer can never ask for a tag that does not exist -- the drift that once caused ErrImagePull.
+services:
+	./scripts/deploy-services.sh
+
+svc-check:
+	./scripts/services-check.sh
 
 # The gate that stopped P1/P3: MicroDuck's mjwarp backend allocates during CUDA graph capture.
 # ~60 s, and it uses the lab's own torch+warp rather than a wheel that may not even run on

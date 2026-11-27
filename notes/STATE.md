@@ -3,8 +3,12 @@
 Last updated: 2026-11-27 (see `git log` for HEAD; spec §13 build log ends at T+210), station Running
 on image **`-r3`**, `make check` **15 PASS / 0 FAIL**, physics **working** (`make mempool` → GO).
 
-Phases: **P0 ✅ P1 ✅ P2a ✅ P3 ✅** — P2b (course-spec loader), P4 (services) and P5 (dry run) remain.
-The blocker is gone; what replaced it is a scope decision, and it is the first item below.
+Phases: **P0 ✅ P1 ✅ P2a ✅ P3 ✅ P4 ✅** — P2b (course-spec loader) and P5 (60-min dry run) remain.
+The blocker is gone; what replaced it is a scope question, and it is the first item in §4.
+
+**Production provisioning is answered:** the host owner confirmed the station VMs will expose CUDA
+memory pools. `make mempool` still goes on the load-in checklist per station — the setting is applied
+one VM at a time and this failure reports complete success from inside the guest.
 
 ---
 
@@ -37,6 +41,7 @@ says what was and was not recorded about the fix).
 | Walker | `.pt` 4.84 MB + `exported/policy.onnx` + `policy.pt` under `/workspace/isaaclab/.pretrained_checkpoints/...` (PVC) |
 | P1 video | `/data/lab/videos/IsaacContrib-Velocity-Rough-MicroDuck_backlash_clip_0001.mp4` (1080p, 60 fr, 50 fps) and a copy at `logs/p1-walker-smoke.mp4` |
 | P3 data | `/data/lab/logs/calibration.tsv`, snapshot in git: [`calibration-2026-11-27.tsv`](calibration-2026-11-27.tsv) |
+| TensorBoard | `http://192.0.2.10:30093/tensorboard/` (Traefik NodePort), Deployment `microduck-gym/tensorboard`, no GPU, PVC read-only. `make services` to deploy, `./scripts/services-check.sh` (9 assertions) to prove it |
 | Backups | `/srv/microduck/backup/` — **on this same disk**, see §5 |
 
 Pins that must not drift: Isaac Lab `exp/microduck` @ `802b8d5daa12b42c48ee205de506a07b08d412c1`,
@@ -82,7 +87,12 @@ Isaac Sim `6.2.0`, SimReady `9d4556bfe80868c1d27a7ba1c2774e63e8cedd`, task
    a cheaper first tier: participants pick a layout family + spacing + which prop sits in which cell.
 3. **Written confirmation of production GPU provisioning** — the failure mode is invisible to
    `nvidia-smi`, so ask for the probe result per station, not the spec.
-4. P4 (TensorBoard + Ingress, GPU-return-after-delete), P5 (60-min dry run, fallback recordings).
+4. **P5 — the 60-minute dry run** against the real agenda, plus fallback recordings for anything that
+   cannot be redone live. Everything it needs now exists: a working physics run, a served TensorBoard,
+   and measured timings to put next to each agenda line.
+5. **R4 no-egress acceptance test.** Every "we are offline-complete" claim predates a working training
+   run. Cut egress and prove a play + train still succeed; ~30 min, and it is the difference between
+   an offline claim and a measured one.
 5. Optional experiment: pin `usd-core` to a 25.11-series build and re-run `gui-proof.sh`. Only worth
    the time if someone wants D5 option A back; it would be an upstream-shaped fix in our overlay.
 6. Housekeeping: registry still serves stale tags `-802b8d5`, `-802b8d5d`, `-r2`, `-r2-stage1`;
