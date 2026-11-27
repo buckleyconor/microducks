@@ -117,7 +117,20 @@ fi
 TRAIN_SECONDS="$(grep -oE 'Training time: [0-9.]+ seconds' "$MON/train.log" 2>/dev/null | tail -1 | grep -oE '[0-9.]+' || true)"
 [ -n "$TRAIN_SECONDS" ] || TRAIN_SECONDS="$ELAPSED"
 STARTUP_SECONDS=$(awk -v w="$ELAPSED" -v t="$TRAIN_SECONDS" 'BEGIN{d=w-t; printf "%.0f", (d>0)?d:0}')
-awk -v t="$TRAIN_SECONDS" -v s="$STARTUP_SECONDS" -v n="$MAX_ITERATIONS" \
+
+# Divide by the iterations that actually happened. A killed or crashed run prints no
+# "Training time" line at all, so the fallback above is wall time -- and dividing wall time by the
+# REQUESTED count reported "2.14 s/iter" for a run that managed 18 iterations in 321 s (real answer
+# 17.8). An extrapolation to the event's 18-minute block built on that would have been wrong by 8x
+# in the flattering direction, which is the only direction that matters for a schedule.
+DONE_ITERATIONS=$(grep -acE 'Learning iteration [0-9]+/' "$MON/train.log" 2>/dev/null || true)
+[ -n "$DONE_ITERATIONS" ] || DONE_ITERATIONS=0
+N_ITER="$MAX_ITERATIONS"
+if [ "$DONE_ITERATIONS" -gt 0 ] && [ "$DONE_ITERATIONS" -ne "$MAX_ITERATIONS" ]; then
+  N_ITER="$DONE_ITERATIONS"
+  echo "   NOTE: $DONE_ITERATIONS of $MAX_ITERATIONS iterations completed (rc=$RC); rates are per completed iteration"
+fi
+awk -v t="$TRAIN_SECONDS" -v s="$STARTUP_SECONDS" -v n="$N_ITER" \
   'BEGIN{printf "   steady-state: %.2f s/iter over %s iters (app start-up: %s s, excluded)\n", t/n, n, s}'
 RUN_DIR="$(ls -1td ${RUN_ROOT}/*/ 2>/dev/null | head -1)"
 echo "   newest run: ${RUN_DIR}"

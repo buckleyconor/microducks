@@ -105,6 +105,31 @@ def _draw_course(rng: random.Random, num_props: int, clearance: float):
     return course
 
 
+POOL_SIZE = 256
+"""Pre-validated courses kept per env-pool. See `reset_corridor_field` for why this exists."""
+
+
+def _build_course_pool(env, num_props: tuple[int, int], clearance: float, seed: int):
+    """Draw POOL_SIZE courses once, as a [P, name, 3] tensor on the GPU.
+
+    A course costs about 20 ms to sample and validate, and a reset fires for every env that ends an
+    episode. Measured, not theorised: sampling per env per reset put this task at 17.8 s/iteration at
+    2,048 envs where the same GPU runs the obstacle task at 4.0. A reset is not rare -- at 2,048
+    envs with short early episodes it is nearly every env, every iteration.
+
+    The pool bounds layout diversity to 256 distinct courses per run, which is a real trade and not
+    a free win: it is also roughly what a participant's designer can produce in twelve minutes, and
+    the diversity that matters for robustness is which prop is where, not the 4th decimal of its x.
+    """
+    rows = []
+    rng = random.Random(seed * 7_919 + len(num_props))
+    for _ in range(POOL_SIZE):
+        course = _draw_course(rng, rng.randint(*num_props), clearance)
+        rows.append([[course[name]["x"], course[name]["y"], math.radians(course[name]["yaw_deg"])]
+                     for name in PROP_SLOTS])
+    return torch.tensor(rows, device=env.device, dtype=torch.float32)   # [P, 6, 3]
+
+
 def reset_corridor_field(
     env,
     env_ids,
@@ -121,9 +146,7 @@ def reset_corridor_field(
     checkpoints can be scored on literally the same lane.
     """
     ids = env_ids if torch.is_tensor(env_ids) else torch.arange(env.num_envs, device=env.device)
-    ids = ids.tolist()
     device = env.device
-    poses = {name: torch.zeros(len(ids), 3, device=device) for name in OBSTACLE_CELLS}
 
     # Upstream's command term reads these two per-env tensors when it picks a destination, and the
     # term that used to create them is the one this replaces. Creation is lazy upstream too, so
@@ -137,22 +160,24 @@ def reset_corridor_field(
             (env.num_envs,), 0, device=device, dtype=torch.long
         )
 
-    for row, env_index in enumerate(ids):
-        rng = random.Random(seed * 1_000_003 + env_index) if fixed else random.Random()
-        course = _draw_course(rng, rng.randint(*num_props), clearance)
-        for name in OBSTACLE_CELLS:
-            if name in ("wall_left", "wall_right"):
-                continue
-            p = course[name]
-            poses[name][row] = torch.tensor([p["x"], p["y"], math.radians(p["yaw_deg"])], device=device)
+    key = (num_props, clearance, fixed, seed)
+    if getattr(env, "_corridor_pool_key", None) != key:
+        env._corridor_pool = _build_course_pool(env, num_props, clearance, seed)
+        env._corridor_pool_key = key
+    pool = env._corridor_pool
+
+    # Which course each env gets: a pure function of its index when scoring, uniform when training.
+    picked = (ids % POOL_SIZE) if fixed else torch.randint(POOL_SIZE, (len(ids),), device=device)
+
+    poses = {name: torch.zeros(len(ids), 3, device=device) for name in OBSTACLE_CELLS}
+    for slot_index, name in enumerate(PROP_SLOTS):
+        poses[name] = pool[picked, slot_index]
 
     # Walls are the lane. They are the same primitives upstream already spawns, so the contact
     # sensor and the ToF ray targets pick them up for free -- which is the point: the duck has to
     # treat a wall as an obstacle, and the only way to teach that is to not exempt them.
     for name, sign in (("wall_left", -1.0), ("wall_right", 1.0)):
-        poses[name][:, 0] = 0.0
         poses[name][:, 1] = sign * WALL_Y
-        poses[name][:, 2] = 0.0
 
     for name in OBSTACLE_CELLS:
         asset = env.scene[name]
