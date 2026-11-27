@@ -40,7 +40,13 @@ SEED="${SEED:-42}"
 RUN_ROOT="${RUN_ROOT:-/workspace/isaaclab/logs/rsl_rl}"
 # The walker's path is derived from its S3 URL, so it is long and must be discovered, not guessed.
 WALKER="$(find /workspace/isaaclab/.pretrained_checkpoints -type f -name "${TASK}_${PRESET}_*_rsl_rl.pt" 2>/dev/null | sort | head -1)"
-if [ -n "${CKPT:-}" ]; then
+if [ "${CKPT:-}" = none ]; then
+  # Explicit from-scratch run. Needed for tasks whose baseline is a *frozen* policy that rsl_rl
+  # must not overwrite (obstacle avoidance trains a nav policy; the walker is in the env, not the
+  # checkpoint). Without this sentinel the walker-cache fallback below would hand rsl_rl a
+  # checkpoint with the wrong actor shape and it would die at load.
+  CKPT=''; CKPT_SRC='none -- training from scratch (explicit)'
+elif [ -n "${CKPT:-}" ]; then
   CKPT_SRC='explicit $CKPT'
 elif [ -n "${PRETRAINED_CKPT:-}" ]; then
   CKPT="${PRETRAINED_CKPT}"; CKPT_SRC='$PRETRAINED_CKPT'

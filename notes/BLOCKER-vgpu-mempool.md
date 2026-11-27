@@ -5,7 +5,8 @@ our harness, and not fixable in our manifests.
 **Found:** during P1, first real `isaaclab play` on the station.
 **Status:** **RESOLVED 2026-11-27.** Host-side change made during the shutdown; `make mempool` is GO
 and P1 + P3 both completed on this box afterwards. Kept in the repo on purpose — the diagnosis is the
-part that transfers to production, and the failure is invisible to every check the guide recommends.
+part that transfers to production, and the failure is invisible to every check the guide recommends — and to every check the hypervisor
+UI offers from inside the guest.
 
 ---
 
@@ -34,10 +35,14 @@ passing CUDA graph as evidence that a station works.** Trust the 60-second probe
 including each production station at load-in, because this card can look identical and be unable to
 run a single physics step.
 
-> Unrecorded detail: exactly which host-side change fixed it (profile, license mode, host driver
-> config) was made outside this VM and is not captured anywhere in this repo. Worth adding one line
-> here when whoever owns the hypervisor confirms it — it is the answer to "what do we ask infra for"
-> if a production station comes back NO-GO.
+> **What the fix was:** mempools were enabled from the hypervisor side — the vSphere **advanced VM
+> settings** exposed an option to enable CUDA memory pools, and turning it on for this VM made
+> `cudaMallocAsync` legal. Nothing inside the guest was touched: no driver change, no module, no
+> profile change, no Isaac/Warp config. That is why every in-guest diagnostic looks identical on both
+> sides of the fix, and it is also the practical ask for production: **"expose mempools to the guest" is
+> a per-VM checkbox, not a provisioning class** — a cluster of otherwise-identical RTX PRO 6000 vGPU
+> VMs can be a mix of GO and NO-GO stations depending on how each was created. Clone-from-template may
+> or may not carry the flag, so the ask is: set it, then prove it with `make mempool` per station.
 
 Everything below is the original write-up, unchanged, because the root cause and the ruled-out
 workarounds are exactly what to re-run against a new machine that fails.
