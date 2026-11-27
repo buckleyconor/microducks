@@ -12,7 +12,7 @@ K                 := microk8s kubectl
 PROFILE           ?= station-full          # station-full = 4096 envs (D6); station-gui = concurrent GUI
 ITERATIONS        ?= 500                    # overwritten by calibration results (P3)
 
-.PHONY: registry image station check shell tb services svc-check offline-check mirror train calibrate lint mempool backup help
+.PHONY: registry image station corridor check shell tb services svc-check offline-check mirror train calibrate lint mempool backup help
 
 help:
 	@echo "make registry   deploy/refresh the in-cluster image registry (D7)"
@@ -27,6 +27,7 @@ help:
 	@echo "make svc-check  P4 exit criteria: route serves run data, GPU returns after delete"
 	@echo "make offline-check  R4: prove play + train work with egress cut (~9 min)"
 	@echo "make mirror       (re)build the offline asset mirror inside the station (needs egress)"
+	@echo "make corridor   passability validator selftest — the rule designer and sim share (host, ~1 s)"
 	@echo "make mempool    GO/NO-GO probe: can CUDA allocate inside a graph capture? (run after any GPU change)"
 	@echo "make backup     refresh /srv/microduck/backup (repo bundle, pinned checkout, PVC data, cluster state)"
 
@@ -90,8 +91,13 @@ backup:
 # Cheap guard that already earned its keep: an unquoted multi-line comment inside
 # fetch-assets.sh reached the pod as shell syntax and only failed at run time, minutes
 # later, inside the container.
+corridor:  ## passability validator selftest (host, no GPU, ~1 s) — the rule the designer and the sim share
+	@cd tasks && python3 -m microduck_gym.corridor selftest
+
 lint:
 	@rc=0; for f in scripts/*.sh; do bash -n "$$f" || { echo "SYNTAX: $$f"; rc=1; }; done; \
 	 python3 -c "import yaml,sys,glob; [list(yaml.safe_load_all(open(p))) for p in glob.glob('k8s/**/*.yaml', recursive=True)]" \
 	   || { echo "YAML: bad manifest"; rc=1; }; \
-	 [ $$rc -eq 0 ] && echo "lint: scripts + manifests OK" || exit $$rc
+	 python3 -m py_compile tasks/microduck_gym/*.py || { echo "SYNTAX: tasks/"; rc=1; }; \
+	 (cd tasks && python3 -m microduck_gym.corridor selftest >/dev/null) || { echo "corridor validator selftest FAILED"; rc=1; }; \
+	 [ $$rc -eq 0 ] && echo "lint: scripts + manifests + corridor validator OK" || exit $$rc

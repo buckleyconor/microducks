@@ -27,15 +27,53 @@ BASE="${ASSET_BASE:-https://omniverse-content-production.s3-us-west-2.amazonaws.
 WALKER_CACHE="${WALKER_CACHE:-/workspace/isaaclab/.pretrained_checkpoints}"
 
 # Paths are relative to the asset root and must match the remote tree exactly.
+# Single files first — the velocity task's whole need, discovered by breaking it offline.
 FILES=(
   "Isaac/IsaacLab/Robots/PollenRobotics/MicroDuck/microduck_walk.usd"
   "Isaac/IsaacLab/Robots/PollenRobotics/MicroDuck/microduck_walk_backlash.usd"
   "Isaac/IsaacLab/PretrainedCheckpoints/rsl_rl/IsaacContrib-Velocity-Rough-MicroDuck_backlash_newtonmjwarp_none_rsl_rl.pt"
 )
 
+# Everything the OBSTACLE task needs on top of that, by explicit name. Discovered by putting that
+# task on the mirror and reading what it asked for:
+#   Isaac/IsaacLab/Environments/Grid/default_ground_plane_checker_v1/default_ground_plane.usda
+#   Isaac/Environments/Simple_Warehouse/Props/S_TrafficCone.usd   (its own cone, cfg line 151)
+# The ground plane is a USD that references two sibling textures, so those are mirrored too -- USD
+# that cannot find its siblings is precisely the "partial mirror" failure that breaks runs even when
+# egress exists. Enumerated by hand because this public bucket will not list: a prefix URL answers
+# 404 NoSuchKey rather than a key list, so `?list-type=2&prefix=` is not available here.
+FILES+=(
+  "Isaac/IsaacLab/Environments/Grid/default_ground_plane_checker_v1/default_ground_plane.usda"
+  "Isaac/IsaacLab/Environments/Grid/default_ground_plane_checker_v1/Materials/Textures/default_ground_plane_albedo.png"
+  "Isaac/IsaacLab/Environments/Grid/default_ground_plane_checker_v1/Materials/Textures/default_ground_plane_roughness.png"
+  "Isaac/Environments/Simple_Warehouse/Props/S_TrafficCone.usd"
+  "Isaac/IsaacLab/Robots/PollenRobotics/MicroDuck/microduck_allcollisions_backlash.usd"
+  "Isaac/IsaacLab/Robots/PollenRobotics/MicroDuck/microduck_allcollisions.usd"
+)
+
 echo "== asset mirror: $MIRROR"
 echo "== source     : $BASE"
 mkdir -p "$MIRROR"
+
+list_prefix() {   # $1 = prefix relative to the asset root -> one root-relative object per line
+  python3 - "$BASE" "$1" <<'PY'
+import re, sys, urllib.parse, urllib.request
+base, rel = sys.argv[1], sys.argv[2].strip("/")
+out = []
+if not (rel.endswith(".usd") or rel.endswith(".usda")):        # a directory prefix
+    prefix = urllib.parse.urljoin(base + "/", rel + "/")
+    url = prefix + "?list-type=2&max-keys=200"
+    xml = urllib.request.urlopen(url, timeout=60).read().decode()
+    for key in re.findall(r"<Key>([^<]+)</Key>", xml):
+        key = urllib.parse.unquote(key)
+        if key.endswith("/"):
+            continue
+        out.append(key.split("Assets/Isaac/6.2/")[-1])
+else:                                                          # a single named object
+    out.append(rel)
+print("\n".join(out))
+PY
+}
 
 MISSING=0
 for rel in "${FILES[@]}"; do

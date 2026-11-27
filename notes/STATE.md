@@ -3,8 +3,10 @@
 Last updated: 2026-11-27 (see `git log` for HEAD; spec §13 build log ends at T+210), station Running
 on image **`-r3`**, `make check` **15 PASS / 0 FAIL**, physics **working** (`make mempool` → GO).
 
-Phases: **P0 ✅ P1 ✅ P2a ✅ P3 ✅ P4 ✅** — P2b (course-spec loader) and P5 (60-min dry run) remain.
-The blocker is gone; what replaced it is a scope question, and it is the first item in §4.
+Phases: **P0 ✅ P1 ✅ P2a ✅ P3 ✅ P4 ✅** — P2b (course loader) and P5 (60-min dry run) remain.
+The blocker is gone. The scope question that replaced it was **answered on 2026-11-27**: the block
+switches to obstacle-avoidance navigation on a fixed 5.0 × 1.2 m A→B corridor (D10), and the loader's
+first deliverable is the passability validator, which exists (`tasks/microduck_gym/corridor.py`).
 
 **Production provisioning is answered:** the host owner confirmed the station VMs will expose CUDA
 memory pools. `make mempool` still goes on the load-in checklist per station — the setting is applied
@@ -86,17 +88,17 @@ Isaac Sim `6.2.0`, SimReady `9d4556bfe80868c1d27a7ba1c2774e63e8cedd`, task
 
 ## 4. Open items, in the order that unblocks the most
 
-1. **R11 — what is the course-spec loader for, now that D2 is retained?** Measured facts behind it:
-   the velocity task (D2) composes procedural terrain and spawns **no** props, so a dragged course
-   cannot influence its training; the obstacle task has the 8 slots + `spawn_fixed_prop` and does
-   learn in the budget (§7a). So P2b is either play/visualisation value under D2, or the argument for
-   revisiting D2. Decide before it is built, because the ~120 lines are the same either way but what
-   they *prove* is not.
-2. **P2b — course-spec loader.** Integration surface is better than expected: the obstacle field is
-   configured as plain `EventTerm` params (`layout`, `layout_weights`, `spacing_scale`, `jitter`,
-   `shuffle_groups`) over 8 named cells and 9 layout families, and the CLI takes path-targeted
-   overrides — so a course spec can be a dict of params rather than a fork of the task. There is even
-   a cheaper first tier: participants pick a layout family + spacing + which prop sits in which cell.
+1. **D10 — the corridor replaces both D2's terrain and the layout-family question.** 5.0 m × 1.2 m
+   lane, hard walls, props anywhere inside, A at the left wall, B at the right; reward is progress +
+   collision-free + arrival. Blocked placements are refused **with a reason**, in the designer and in
+   the simulator, from one implementation: `python3 -m microduck_gym.corridor selftest` (7/7). Open
+   sub-decision inside it: `DUCK_CLEARANCE = 0.30 m` is the 0.14 m measured body width **plus a
+   margin, not a measurement** — the collision mesh answers no offline bbox query, so confirm against
+   the live physics scene before the clearance number goes into the designer.
+2. **P2b — corridor task, then loader.** Next code is the env cfg on top of
+   `IsaacContrib-ObstacleAvoidance-Flat-MicroDuck` (lane walls as colliders, goal reward, arrival
+   termination, props read from a course file through `corridor.PROPS`), then the web designer that
+   emits the same file. The 8-cell / 9-family randomiser is no longer the interface.
 3. **Written confirmation of production GPU provisioning** — the failure mode is invisible to
    `nvidia-smi`, so ask for the probe result per station, not the spec.
 4. **P5 — the 60-minute dry run** against the real agenda, plus fallback recordings for anything that
