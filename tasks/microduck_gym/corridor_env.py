@@ -69,27 +69,34 @@ SLOT_ASSET_FOOTPRINT = {
 
 
 def _draw_course(rng: random.Random, num_props: int, clearance: float):
-    """One participant-shaped course: `num_props` props, every candidate rejected by the validator.
+    """One participant-shaped course, validated the cheap way round.
 
-    Rejection sampling on CPU, per env. The lane is small and the props are few, so a full
-    flood-fill per candidate costs well under a millisecond and this runs at reset, not per step.
+    The first version ran the full flood fill on every candidate placement. That is correct and slow:
+    a 250 x 60 grid walked in python, up to 400 candidates, per env, per reset -- which showed up as
+    44.8 s/iteration at 64 envs where the same GPU does 4.0 s/iteration at 2,048. So candidates are
+    filtered by the arithmetic (does this placement leave `clearance` on one side, without touching a
+    wall) and the flood fill runs once per course, where it is actually being asked a question.
     """
     slots = list(PROP_SLOTS)
     rng.shuffle(slots)
-    placements = []
-    attempts = 0
-    while len(placements) < num_props and attempts < 400:
-        attempts += 1
-        slot = slots[len(placements) % len(slots)]
-        prop, _ = SLOT_ASSET_FOOTPRINT[slot]
-        cand = {
-            "prop": prop,
-            "x": rng.uniform(-HALF_L + 0.8, HALF_L - 0.6),
-            "y": rng.uniform(-HALF_W + 0.1, HALF_W - 0.1),
-            "yaw_deg": rng.choice((0.0, 45.0, 90.0, 135.0)),
-        }
-        if corridor.validate(placements + [cand], clearance)["ok"]:
-            placements.append(cand)
+    for _ in range(12):                       # whole-course retries, not per-prop ones
+        placements = []
+        for i in range(num_props):
+            slot = slots[i % len(slots)]
+            prop, _ = SLOT_ASSET_FOOTPRINT[slot]
+            for _ in range(60):               # cheap filter, no grid
+                cand = {
+                    "prop": prop,
+                    "x": rng.uniform(-HALF_L + 0.8, HALF_L - 0.6),
+                    "y": rng.uniform(-HALF_W + 0.1, HALF_W - 0.1),
+                    "yaw_deg": rng.choice((0.0, 45.0, 90.0, 135.0)),
+                }
+                left, right = corridor.side_gaps(cand)
+                if max(left, right) >= clearance:
+                    placements.append(cand)
+                    break
+        if len(placements) == num_props and corridor.validate(placements, clearance)["ok"]:
+            break
     course = {}
     for i, cand in enumerate(placements):
         course[slots[i]] = cand
@@ -118,6 +125,18 @@ def reset_corridor_field(
     device = env.device
     poses = {name: torch.zeros(len(ids), 3, device=device) for name in OBSTACLE_CELLS}
 
+    # Upstream's command term reads these two per-env tensors when it picks a destination, and the
+    # term that used to create them is the one this replaces. Creation is lazy upstream too, so
+    # mirror that: layout stays -1 ("unknown"), which is the honest value and matches no layout
+    # branch -- every redirect in _sample_destinations then leaves the direction forward, and the
+    # corridor override overwrites the point with B anyway.
+    if not hasattr(env, "microduck_obstacle_layout"):
+        env.microduck_obstacle_layout = torch.full((env.num_envs,), -1, device=device, dtype=torch.long)
+    if not hasattr(env, "microduck_front_obstacle_index"):
+        env.microduck_front_obstacle_index = torch.full(
+            (env.num_envs,), 0, device=device, dtype=torch.long
+        )
+
     for row, env_index in enumerate(ids):
         rng = random.Random(seed * 1_000_003 + env_index) if fixed else random.Random()
         course = _draw_course(rng, rng.randint(*num_props), clearance)
@@ -126,7 +145,6 @@ def reset_corridor_field(
                 continue
             p = course[name]
             poses[name][row] = torch.tensor([p["x"], p["y"], math.radians(p["yaw_deg"])], device=device)
-        env.microduck_front_obstacle_index[env_index] = 0
 
     # Walls are the lane. They are the same primitives upstream already spawns, so the contact
     # sensor and the ToF ray targets pick them up for free -- which is the point: the duck has to

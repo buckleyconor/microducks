@@ -14,6 +14,7 @@ ok()  { echo "  [PASS] $1"; pass=$((pass+1)); }
 bad() { echo "  [FAIL] $1"; fail=$((fail+1)); }
 
 in_pod() { microk8s kubectl -n "$NS" exec deploy/station -- bash -lc "$1" 2>/dev/null; }
+in_pod_noisy() { microk8s kubectl -n "$NS" exec deploy/station -- bash -lc "$1" 2>&1; }
 
 echo "== corridor task check"
 
@@ -42,20 +43,14 @@ print(\"yes\" if k in gymnasium.registry else \"no\")
 '")
 if [ "$reg" = "yes" ]; then ok "task id registers from PYTHONPATH alone"; else bad "task id not registered (got: $reg)"; fi
 
-# 4. The reward the event displays must be the reward the policy is optimised. Cheap sanity on the
-#    one number that would be embarrassing to get wrong on stage.
-prog=$(in_pod "cd /tmp && PYTHONPATH=/data/lab-tasks python3 -c '
-import torch, types
-import microduck_gym.corridor_env as ce
-robot = types.SimpleNamespace(data=types.SimpleNamespace(root_link_pos_w=types.SimpleNamespace(
-    torch=torch.tensor([[-2.5, 0., 0.], [0., 0., 0.], [2.5, 0., 0.]]))))
-env = types.SimpleNamespace(scene={"robot": robot}, env_origins=torch.zeros(3, 3))
-print(\",\".join(f\"{v:.2f}\" for v in p.tolist()))
-'")
-if [ "$prog" = "0.00,0.50,1.00" ]; then
-  ok "progress reads 0.00 / 0.50 / 1.00 at start / middle / finish (got $prog)"
+# 4. The reward the event displays must be the reward the policy is optimised. This one runs from a
+#    file (scripts/probe-progress.py), not from a snippet nested through kubectl + bash -lc: a probe
+#    that fails as an empty string with its traceback swallowed is not a probe.
+prog=$(in_pod_noisy "cd /tmp && PYTHONPATH=/data/lab-tasks python3 /data/lab-scripts/probe-progress.py" | tail -1)
+if [ "$prog" = "0.00 0.50 1.00" ]; then
+  ok "progress reads 0.00 / 0.50 / 1.00 at start / middle / finish"
 else
-  bad "progress along the lane is wrong (got ${prog:-error}, want 0.00,0.50,1.00)"
+  bad "progress along the lane is wrong (got: $prog)"
 fi
 
 echo

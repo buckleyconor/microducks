@@ -225,6 +225,18 @@ def selftest():
     check("same two, staggered along the lane so the duck can weave",
           [{"prop": table, "x": -0.6, "y": +0.25}, {"prop": can, "x": +0.6, "y": -0.25}], True)
     check("prop clipping the wall", [{"prop": box, "x": 0.0, "y": 0.55}], False)
+
+    # Speed, because the designer calls this on every drag and the simulator calls it on every
+    # reset. A rule this answers in 200 ms would feel wrong to a participant even if it were right.
+    import time
+    busy = [{"prop": box, "x": -1.2, "y": 0.18}, {"prop": table, "x": 0.0, "y": -0.2},
+            {"prop": can, "x": 0.9, "y": 0.12}, {"prop": cone, "x": 1.8, "y": -0.1}]
+    t0 = time.perf_counter()
+    for _ in range(200):
+        validate(busy)
+    ms = (time.perf_counter() - t0) / 200 * 1000
+    print(f"  [info] validate() on a 4-prop course: {ms:.2f} ms "
+          f"({0.2 / max(ms, 1e-9) * 1000:.0f} calls/s on one core)")
     print("== selftest", "OK" if ok else "FAILED")
     return 0 if ok else 1
 
