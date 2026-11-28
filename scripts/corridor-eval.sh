@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Score a checkpoint on one fixed lane: arrivals, crashes, median time.
+#
+#   ./scripts/corridor-eval.sh [checkpoint] [envs] [seconds] [seed]
+#
+# Why this exists: every judgement so far has been inferred from reward terms, and the 250-iteration
+# run proved that inference can be wrong in a flattering direction -- "reward 24" with an arrival term
+# of 0.09 was a duck that walked forward and gave up. This prints the three numbers the event actually
+# needs, on the course the participant will see.
+#
+# It runs `play`, not `train`, with CORRIDOR_FIXED=1 so every env replays a course derived from the
+# seed rather than drawing a new one. Two checkpoints scored with the same seed are scored on the same
+# lane; that is the whole point of the fixed mode.
+#
+# Timing note: run this on a quiet GPU. A play session alongside a 2,048-env training run does not
+# fail, it just makes both slower, and a median finish time measured under contention is not the
+# number you quote on stage.
+set -uo pipefail
+
+NS=microduck-gym
+CKPT="${1:-}"
+ENVS="${2:-32}"
+SECONDS_RUN="${3:-180}"
+SEED="${4:-7}"
+
+if [ -z "$CKPT" ]; then
+  echo "usage: $0 <checkpoint.pt | auto> [envs] [seconds] [seed]"
+  echo "       'auto' picks the newest model_*.pt under the rsl_rl root"
+  exit 2
+fi
+
+K=microk8s kubectl
+LOG=/data/lab/logs/corridor-eval.log
+
+if [ "$CKPT" = "auto" ]; then
+  CKPT=$($K -n "$NS" exec deploy/station -- bash -lc \
+    'ls -1t /workspace/isaaclab/logs/rsl_rl/*/*/model_*.pt | head -1' 2>/dev/null | tail -1 | tr -d '\r')
+  echo "== auto checkpoint: ${CKPT:-none found}"
+  [ -n "$CKPT" ] || { echo "no checkpoints found"; exit 2; }
+fi
+
+echo "== scoring $CKPT"
+echo "   envs=$ENVS  seconds=$SECONDS_RUN  seed=$SEED  (fixed course, play not train)"
+
+# NB: no positional arguments through `bash -lc` here -- with `bash -lc 'cmd' x`, x becomes $0, not
+# $1, and an interpolated-empty checkpoint is a confusing way to spend a debug session. The path is a
+# local path we control, so interpolating it is fine.
+$K -n "$NS" exec deploy/station -- bash -lc "
+  cd /workspace/isaaclab
+  export PYTHONPATH=/data/lab-tasks CORRIDOR_FIXED=1 CORRIDOR_SEED=$SEED
+  timeout $((SECONDS_RUN + 150)) uv run --project /workspace/isaaclab --no-sync isaaclab play \\
+    --task IsaacContrib-Corridor-MicroDuck --rl_library rsl_rl \\
+    --checkpoint '$CKPT' --num_envs $ENVS --visualizer none > $LOG 2>&1
+  echo rc=\$?   # 124 is expected: play has no natural end, so the timeout is what stops it
+"
+
+echo
+echo "== result"
+LAST=$($K -n "$NS" exec deploy/station -- bash -lc "grep -a '\[corridor\]' $LOG | tail -1" 2>/dev/null | tail -1)
+if [ -n "$LAST" ]; then
+  echo "  $LAST"
+else
+  echo "  no [corridor] lines -- either no episode closed in ${SECONDS_RUN}s or the run died. Tail:"
+  $K -n "$NS" exec deploy/station -- bash -lc "tail -6 $LOG" 2>/dev/null | sed 's/^/    /'
+  exit 1
+fi
+
+# An arrival rate is only meaningful against something. Median time separates "finished" from
+# "survived until the clock ran out", which mean episode length cannot do on its own.
+ARRIVAL=$(printf '%s' "$LAST" | grep -oE 'arrived=[0-9.]+' | cut -d= -f2)
+echo
+echo "  reference: the open-field nav policy scores arrivals on a 5 m field, not a lane, so compare"
+echo "  corridor runs against corridor runs. Anything under ~50% arrivals means the lane is still"
+echo "  too punishing to train against; over ~80% means the lane is too easy for a 15-minute block."

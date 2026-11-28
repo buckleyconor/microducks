@@ -234,6 +234,65 @@ def wall_contact(env, sensor_name: str = "wall_contacts", threshold: float = 1.0
     return (history.norm(dim=-1) > threshold).flatten(start_dim=1).any(dim=-1).float()
 
 
+def arrival_monitor(env, print_every: int = 500, finish_tolerance: float = 0.1) -> torch.Tensor:
+    """Log how often the duck actually finishes the lane. Returns zeros; it is here for the side effect.
+
+    Mean reward cannot answer the only question the event asks. The 250-iteration lane run sat at
+    "reward 24" while its arrival term was 0.09 -- it was walking forward, not finishing. This keeps
+    sticky per-episode flags and prints arrivals / crashes / median finish time when an episode
+    closes, so the number is in the log and on screen without anyone reading TensorBoard tags live.
+
+    It rides as a zero-weight reward term on purpose: observation terms would change the observation
+    dimensions and break checkpoint loading, and zero-weight reward terms are still computed and
+    logged (upstream's `clearance` and `ungated_progress` prove that -- they appear as TensorBoard
+    tags while contributing nothing).
+    """
+    st = getattr(env, "_corridor_stats", None)
+    if st is None:
+        st = {
+            "reached": torch.zeros(env.num_envs, dtype=torch.bool, device=env.device),
+            "crashed": torch.zeros(env.num_envs, dtype=torch.bool, device=env.device),
+            "steps": torch.zeros(env.num_envs, device=env.device),
+            "episodes": 0,
+            "arrived": 0,
+            "crashes": 0,
+            "times": [],
+            "step": 0,
+        }
+        env._corridor_stats = st
+
+    x = env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]
+    st["reached"] |= x >= FINISH[0] - finish_tolerance
+    st["crashed"] |= mdp.obstacle_collision(env)
+    st["steps"] += 1.0
+    st["step"] += 1
+
+    # An env whose episode counter is 0 has just been reset, so the flags still held by that row
+    # belong to the episode that just ended. Anything <= 1 step old is the initial reset of the run,
+    # not an episode, and is not counted -- counting it would flatter the crash-free rate at the
+    # start of every run.
+    closed = (env.episode_length_buf == 0) & (st["steps"] > 1.0)
+    if bool(closed.any()):
+        rows = closed.nonzero().flatten()
+        st["episodes"] += int(len(rows))
+        st["arrived"] += int(st["reached"][rows].sum())
+        st["crashes"] += int(st["crashed"][rows].sum())
+        st["times"] += [v for v in (st["steps"][rows] * env.step_dt).tolist()]
+        st["reached"][rows] = False
+        st["crashed"][rows] = False
+        st["steps"][rows] = 0.0
+
+    if st["step"] % print_every == 0 and st["episodes"]:
+        times = sorted(st["times"])
+        median = times[len(times) // 2]
+        print(
+            f"[corridor] episodes={st['episodes']}  arrived={100.0 * st['arrived'] / st['episodes']:.1f}%  "
+            f"crashed={100.0 * st['crashes'] / st['episodes']:.1f}%  "
+            f"median_finish_or_death={median:.1f}s  step={st['step']}"
+        )
+    return torch.zeros(env.num_envs, device=env.device)
+
+
 class CorridorNavigationCommand(MicroDuckNavigationCommand):
     """Destination is the finish line, not a point sampled from a layout family.
 
@@ -383,6 +442,8 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
             weight=-2.0,
             params={"sensor_name": "wall_contacts", "threshold": 1.0},
         )
+        # Free instrumentation: arrivals, crashes, median time. Contributes nothing to the reward.
+        self.rewards.arrival_monitor = RewTerm(func=arrival_monitor, weight=0.0)
 
         # 7. The lane is 1.2 m wide, so 14 m of env spacing is generous; keep it, because the props
         #    parked outside the lane still belong to an env and envs must not share geometry.

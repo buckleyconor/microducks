@@ -12,7 +12,7 @@ K                 := microk8s kubectl
 PROFILE           ?= station-full          # station-full = 4096 envs (D6); station-gui = concurrent GUI
 ITERATIONS        ?= 500                    # overwritten by calibration results (P3)
 
-.PHONY: registry image station corridor corridor-task corridor-train check shell tb services svc-check offline-check mirror train calibrate lint mempool backup help
+.PHONY: registry image station corridor corridor-task corridor-eval corridor-train check shell tb services svc-check offline-check mirror train calibrate lint mempool backup help
 
 help:
 	@echo "make registry   deploy/refresh the in-cluster image registry (D7)"
@@ -27,6 +27,7 @@ help:
 	@echo "make svc-check  P4 exit criteria: route serves run data, GPU returns after delete"
 	@echo "make offline-check  R4: prove play + train work with egress cut (~9 min)"
 	@echo "make mirror       (re)build the offline asset mirror inside the station (needs egress)"
+	@echo "make corridor-eval  score a checkpoint on one fixed lane (CKPT, ENVS, SECS, SEED)"
 	@echo "make corridor-task  corridor task check: validator + pod bytes + registration (no GPU)"
 	@echo "make corridor-train  train the lane policy (PROFILE, ITERS, FIXED=1 to score one course)"
 	@echo "make corridor   passability validator selftest — the rule designer and sim share (host, ~1 s)"
@@ -93,6 +94,9 @@ backup:
 # Cheap guard that already earned its keep: an unquoted multi-line comment inside
 # fetch-assets.sh reached the pod as shell syntax and only failed at run time, minutes
 # later, inside the container.
+corridor-eval: ## score a checkpoint on one fixed lane: arrivals, crashes, median time (CKPT=path|auto)
+	@./scripts/corridor-eval.sh "$${CKPT:-auto}" $${ENVS:-32} $${SECS:-180} $${SEED:-7}
+
 corridor-task: ## corridor task check: validator, pod bytes, registration, progress sanity (no GPU)
 	@./scripts/corridor-check.sh
 
