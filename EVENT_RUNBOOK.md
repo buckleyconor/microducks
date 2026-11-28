@@ -18,9 +18,10 @@ One participant group, ~30 minutes wall clock, in three parts:
 | Fine-tune | 15–18 min | Watch TensorBoard climb; the corridor policy warm-starts from the shipped walker/field checkpoint | `corridor-train`, 2,048 envs |
 | Watch it run | 3–5 min | Score the saved course and watch the duck take it in the viewport | `corridor-eval COURSE=…` then `gui-play` |
 
-The lane is fixed by design (D10): 5.0 m long, 1.2 m wide, hard walls that cost reward but do not
-end the episode, props that end it on contact. Success is one bit — the duck reached B — which is
-the number on the leaderboard.
+The lane is fixed by design (D10): 5.0 m long, 1.2 m wide. Walls cost reward as the duck encroaches on
+them and end the episode if its shell crosses the line; props end it on contact. Both are rules, not
+barriers — see the physics note in §7 — and success is one bit: the duck reached B. That is the number
+on the leaderboard.
 
 ## 2. Timing arithmetic, so the training block is chosen and not hoped for
 
@@ -84,15 +85,20 @@ VRAM that never drops back toward zero between blocks means a session leaked; re
 
 1. "This is a 5-metre lane, 1.2 m wide, walls on both sides. Your duck starts at A and has to reach
    B. You place the props; you cannot move the walls."
-2. "Green means passable: a duck that needs 30 cm of room can get from A to B. If it's red, the
+2. "Nothing here pushes the duck. Touch a prop and the run ends; drift into a wall and it costs you,
+   then the run ends. So the duck has to *route* through your course — the gap you leave is the line
+   it has to hit. A wall of trash cans with no gap is not a barrier, it is a wall of dead ends."
+3. "Green means passable: a duck that needs 30 cm of room can get from A to B. If it's red, the
    message tells you which prop is the problem and what to do about it — that message is produced by
    the same code the simulator uses, so it is not an opinion."
-3. Note the pocket: **the first 0.8 m past the start line must stay clear.** The duck cannot back up
+4. Note the pocket: **the first 0.8 m past the start line must stay clear.** The duck cannot back up
    or pivot in place, so a course that is technically passable and blocks the nose is not legal.
-4. "Save when it's green. Then you train, and then we watch it."
-5. During training: point at the TensorBoard curve, and say out loud what the axes are. Reward is
-   metres progressed minus the cost of touching walls; the arrival term is the one that matters.
-6. On the run: state the score before the video, not after — `arrived=%`, crashes, median time.
+5. "Save when it's green. Then you train, and then we watch it."
+6. During training: point at the TensorBoard curve, and say out loud what the axes are. Reward is
+   metres progressed minus encroachment on the walls and the odd crash; the arrival term is the one
+   that matters.
+7. On the run: state the score before the video, not after — `arrived=%`, crashes, lane exits,
+   median time.
 
 ## 5. Command card
 
@@ -155,6 +161,8 @@ Each row is something that actually happened on this build, not a hypothesis.
 | Run dies ~12 s in with `FileNotFoundError … default_ground_plane.usd` or similar | the offline mirror is **per task**; this task wants an asset nobody mirrored | add it to `scripts/fetch-mirror.sh`, `make mirror`, then `make offline-check` for that task |
 | `exceeded MJWarp limit` warnings in a scored run | `nconmax` too low; the sim dropped collisions | raise `sim.physics.solver_cfg.nconmax` in `corridor_env.py` and **re-score** — that run's numbers describe different physics |
 | Reward climbing, `goal_arrival` 0.00, episodes pinned at the cap | the duck can't cover 5 m inside the clock (or the start is blocked) | `CORRIDOR_EPISODE_S` (default 45 s) and `corridor-eval`'s median time; check the launch pocket before touching reward weights |
+| `field_boundary` is nonzero at all | the duck's shell crossed `HALF_W − 0.0555` — the lane edge is a termination, so a nonzero rate means the policy has not learned to stay centred, not that geometry leaked | look at `wall_touch` on TensorBoard (it should be falling before `field_boundary` does); `./scripts/wall-collision-probe.py` decides whether anything is pushing the duck out |
+| "But the walls are right there in the viewport" | **nothing in this scene resolves contact against the duck except the ground.** Measured three ways: placed inside the wall geom it moves 0.017 m in three steps; placed inside the cone it stays put; yet props end ~1/3 of rollouts. Props are lethal by detection, not solid by pushback — this is upstream's design (contact = termination), and the lane's edges are rules for the same reason | do not try to fix this with USD: `PhysicsCollisionAPI`, `PhysicsMeshCollisionAPI` and a convex-hull approximation all land a geom in `mj_model` and still produce no contact. Prove it with `./scripts/wall-collision-probe.py` and `./scripts/prop-collision-control.py` before believing any asset-level claim |
 | A prim already exists at `/World/envs/env_0/…` | two scene entries shared one spawn config object | `copy.deepcopy` on assign (fixed in `corridor_env.py`; copy the pattern) |
 | Newest checkpoint looks like `model_900.pt` when you trained 2,400 | rsl_rl counts from 0 and `ls | tail` is lexical | `find … -printf '%T@ %p\n' \| sort -n \| tail -1`, which the scripts already use |
 | Console `Mean reward` doesn't equal the sum of `Episode_Reward/*` | it doesn't; internally consistent, don't reconcile them | read `Episode_Reward/goal_arrival` and `corridor-eval` instead |
@@ -186,6 +194,10 @@ Cheapest first, and stop at the first one that works:
   you can't anyway — which is a feature: a participant's block is not the place to change physics.
 * **`DUCK_CLEARANCE` stays 0.30 m.** The duck's collision envelope measures 0.111 m wide, so this is
   deliberately generous: it pays for stride splay and control wobble, both unmeasured.
+* **One geometry chain, three consumers.** That same envelope gives the lane edge (`HALF_W − 0.0555 =
+  0.5445`, where `lane_exit` fires), the start of the wall penalty (`HALF_W − 0.30 = 0.30`), and the
+  validator's passability answer. Change one and you have changed the promise made in the editor; do
+  all three or none.
 * Every claim you make to the audience needs a command that reproduces it. That is what
   `corridor-eval`, `make corridor` and `make p5-dryrun` are for.
 
