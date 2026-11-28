@@ -322,3 +322,29 @@ API calls are the parts most likely to be wrong.
   `field_boundary: 0.0000` — first zero this project has ever produced, against 59% under the painted
   walls and 79% under the loose line — and `obstacle_collision` up to 0.48, meaning the duck now walks
   *into the course* instead of out of the lane. Iteration time 7.3 s (more contacts alive now).
+
+## My own probes were driving a duck with dead actuators — and what that retracts
+* `rollout-trace.py` on the *new* checkpoint: x pinned at -2.27 for 900 steps, action saturated
+  (act_vx = -0.594), `|joint_vel|` ~0.02. On the *old* pre-change checkpoint: same freeze, act_vx
+  -0.921, joints still still. A policy that commands max reverse and does not move is not a collapsed
+  policy; it is an env that never got its actuators running.
+* The difference is the entry point. `corridor-eval.sh` runs **`isaaclab play`**, and the play pipeline
+  is what starts the simulation properly (the pxr import-order problem only bites `play --viz kit`;
+  headless `play` is fine). Training works because `train_hydra` does the same thing. Every
+  hand-rolled standalone script I wrote — `wall-collision-probe.py`, `prop-collision-control.py`,
+  `rollout-trace.py`, `newton-model-dump.py` — builds `ManagerBasedRLEnv` directly and gets a duck that
+  accepts commands and stands still.
+* What that retracts: **the cone control.** "Placed inside a traffic cone the duck stays put with no
+  collision reported" was measured with dead actuators and proves nothing about props. The wall
+  conclusion stands on independent evidence from processes where the duck demonstrably walks: with the
+  walls present in the scene and in `mj_model`, real rollouts ended 59% / 79% of episodes with
+  `field_boundary`, and the same evals print 0.0000 the moment the boundary is a rule instead of
+  geometry. What is *not* proven is why the wall geom produces no contact, and D12's claim that
+  "nothing resolves contact" is broader than the evidence now supports. Corrected wording needed.
+* Architectural lesson, worth more than the finding: on this image, instrument **inside the env** and
+  run it through `play` (that is exactly why `arrival_monitor` works — it is a reward term, so it runs
+  in whatever harness the caller uses). A standalone script is a second implementation of "how do you
+  run this sim", and it silently disagrees with the first.
+* Next: move the trace into the env as a `CORRIDOR_TRACE=1` term, re-run under `play`, and only then
+  redo the cone/wall push test. Until that is done, the prop-solidity question stays open, and so does
+  whether participants' props physically block anything.
