@@ -3,6 +3,12 @@
 #
 #   ./scripts/corridor-eval.sh [checkpoint] [envs] [seconds] [seed]
 #
+# COURSE=/data/lab/courses/my.json ./scripts/corridor-eval.sh auto 4 120   # score an authored lane
+#
+# With COURSE set, every env replays the participant's saved course instead of the seed-derived one,
+# which is how "can my course be run, and how fast was the duck through it" gets answered honestly.
+# Without it, the course is a pure function of SEED, so two checkpoints are graded on the same lane.
+#
 # Why this exists: every judgement so far has been inferred from reward terms, and the 250-iteration
 # run proved that inference can be wrong in a flattering direction -- "reward 24" with an arrival term
 # of 0.09 was a duck that walked forward and gave up. This prints the three numbers the event actually
@@ -22,6 +28,14 @@ CKPT="${1:-}"
 ENVS="${2:-32}"
 SECONDS_RUN="${3:-180}"
 SEED="${4:-7}"
+COURSE="${COURSE:-}"
+
+# Train or evaluate against the bytes in this repo, not whatever the mount last held.
+if ! SYNC=$("$(dirname "$0")/task-sync-check.sh" 2>&1); then
+  printf '%s\n' "$SYNC" | sed 's/^/  /'
+  echo "  refusing to score against a pod whose tasks/ differ from the repo"
+  exit 1
+fi
 
 if [ -z "$CKPT" ]; then
   echo "usage: $0 <checkpoint.pt | auto> [envs] [seconds] [seed]"
@@ -40,7 +54,7 @@ if [ "$CKPT" = "auto" ]; then
 fi
 
 echo "== scoring $CKPT"
-echo "   envs=$ENVS  seconds=$SECONDS_RUN  seed=$SEED  (fixed course, play not train)"
+echo "   envs=$ENVS  seconds=$SECONDS_RUN  seed=$SEED  course=${COURSE:-seed-derived}  (fixed, play not train)"
 
 # NB: no positional arguments through `bash -lc` here -- with `bash -lc 'cmd' x`, x becomes $0, not
 # $1, and an interpolated-empty checkpoint is a confusing way to spend a debug session. The path is a
@@ -48,6 +62,7 @@ echo "   envs=$ENVS  seconds=$SECONDS_RUN  seed=$SEED  (fixed course, play not t
 K -n "$NS" exec deploy/station -- bash -lc "
   cd /workspace/isaaclab
   export PYTHONPATH=/data/lab-tasks CORRIDOR_FIXED=1 CORRIDOR_SEED=$SEED
+  ${COURSE:+export CORRIDOR_COURSE_FILE=$COURSE}
   timeout $((SECONDS_RUN + 150)) uv run --project /workspace/isaaclab --no-sync isaaclab play \\
     --task IsaacContrib-Corridor-MicroDuck --rl_library rsl_rl \\
     --checkpoint '$CKPT' --num_envs $ENVS --visualizer none > $LOG 2>&1

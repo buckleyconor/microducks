@@ -23,6 +23,10 @@ CKPT="${CKPT:-}"
 FIXED="${FIXED:-1}"                            # a scored/GUI demo always replays one lane
 SEED="${SEED:-7}"
 
+# Watching a stale task is only confusing, not wrong, so warn rather than refuse.
+"$(dirname "$0")/task-sync-check.sh" >/dev/null 2>&1 \
+  || echo "[gui-play] WARNING: the pod's tasks/ differ from this repo; you may be watching old code"
+
 # gui-play.py must be the file that gets exec'd, so sync it every time; a stale copy in the pod
 # looks like a working script that quietly tests last week's behaviour.
 $K exec -i deploy/station -- bash -lc 'cat > /tmp/gui-play.py' < "$(dirname "$0")/gui-play.py" 2>/dev/null

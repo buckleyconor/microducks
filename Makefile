@@ -106,6 +106,12 @@ gui-play: ## watch a policy run the lane in the Isaac Sim viewport, local X (CKP
 gui-proof: ## GUI evidence on this box: window maps, pixels change, still alive at 180s
 	@./scripts/gui-proof.sh
 
+gui-course: ## open the course editor in the viewport (OPEN=course.json SAVE=… MINUTES=25)
+	@OPEN="$${OPEN:-}" SAVE="$${SAVE:-/data/lab/courses/untitled.json}" MINUTES=$${MINUTES:-25} ./scripts/gui-course.sh
+
+task-sync: ## assert the pod's tasks/ matches this repo (a stale mount trains yesterday's physics)
+	@./scripts/task-sync-check.sh
+
 corridor-train: ## train the corridor policy (PROFILE=station-gui ITERS=100 FIXED=0)
 	@PROFILE=$${PROFILE:-station-gui} ITERS=$${ITERS:-100} FIXED=$${FIXED:-0} bash -c \
 	  'CORRIDOR_FIXED=$$FIXED ./scripts/corridor-train.sh "$$PROFILE" "$$ITERS"'

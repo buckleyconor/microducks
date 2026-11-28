@@ -1,3 +1,11 @@
+> **Superseded on 2026-11-28 (T+275).** This note argued for the web course designer because the
+> native Isaac Sim viewport could not start on this image (X13). X13 was wrong -- the failure was pxr
+> import order, not an ABI war -- and the decision now is native authoring in the viewport, with the
+> web designer dropped (PROTOTYPE_SPEC D5). Kept because the decomposition still holds and the cost
+> estimates are real: the *hand-off* it describes is what got built (`CORRIDOR_COURSE_FILE`,
+> `scripts/gui-course.py`), only the front-end changed. The passability rule (`corridor.py`) is
+> unchanged and still the single implementation.
+
 # D5 — participant course layout: front-end options and the shared risky piece
 
 Decision taken: **participants get a drag-and-drop GUI with as much control as we can give them.**

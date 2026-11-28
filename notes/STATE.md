@@ -223,3 +223,18 @@ API calls are the parts most likely to be wrong.
   there is no `ui.combo_box` factory and no TextField class in this build, so the editor panel is
   now Buttons + Labels (cycle prop per slot; save path from --save-to). Still unexercised -- but the
   calls it makes now exist.
+
+## T+295 Waiting-out-the-run batch (all CPU, no GPU touched)
+* `scripts/task-sync-check.sh` / `make task-sync`, wired into `corridor-train.sh` and
+  `corridor-eval.sh` (refuse to run) and the two GUI wrappers (warn). Measured fact behind it:
+  /data/lab-tasks is a **read-only** bind of the repo on /dev/sda2, so drift while the volume is
+  attached is impossible -- the failure it guards is the volume missing from the manifest, which
+  silently falls back to the stale tasks/ baked into the image. Writes from inside the pod are
+  refused (`Read-only file system`), which is why nothing ever needed "syncing".
+* `corridor-eval.sh` takes `COURSE=/data/lab/courses/x.json`, so a participant-authored lane can be
+  scored, not just the seed-derived one.
+* `scripts/gui-course.sh` + `make gui-course` wire the editor to one command; it copies a local
+  course file into the pod (the editor reads paths pod-side) and runs `isaaclab -p` with `--viz kit`.
+  Still flagged NOT YET EXERCISED.
+* `notes/D5-course-layout.md` carries a superseded banner pointing at the revised D5, kept for its
+  decomposition and cost estimates.

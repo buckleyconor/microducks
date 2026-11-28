@@ -19,6 +19,14 @@ NS=microduck-gym
 PROFILE="${1:-station-gui}"
 ITERS="${2:-100}"
 
+# A 45-minute run against a stale copy of the task is 45 minutes spent training physics that no
+# longer exists, and nothing about it looks wrong while it happens.
+if ! SYNC=$("$(dirname "$0")/task-sync-check.sh" 2>&1); then
+  printf '%s\n' "$SYNC" | sed 's/^/  /'
+  echo "  refusing to train against a pod whose tasks/ differ from the repo"
+  exit 1
+fi
+
 microk8s kubectl -n "$NS" exec deploy/station -- env \
   PROFILE="$PROFILE" ITERS="$ITERS" \
   CKPT="${CKPT:-none}" \
