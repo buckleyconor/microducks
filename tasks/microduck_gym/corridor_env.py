@@ -21,6 +21,7 @@ The parts that are load-bearing and easy to break:
 from __future__ import annotations
 
 import dataclasses
+import copy
 import json
 import math
 import os
@@ -60,10 +61,13 @@ PROP_SLOTS = ("obstacle", "crate", "tall_box", "low_block", "cylinder", "thin_po
 PARK_X = -(HALF_L + 1.0)
 """Unused props go here, outside the lane behind the start line where the duck cannot reach them."""
 
-# Which upstream prop asset stands in each slot. Upstream's names are geometry-flavoured
-# ("cylinder" is the bedside table); this map is the only place that has to know.
+# Which prop asset each slot actually spawns. Verified against the upstream scene cfg rather than
+# guessed, because the first version of this table was wrong: `obstacle` is the scaled traffic cone,
+# not a cardboard box, so the validator was reserving 0.70 x 0.52 m for a 0.23 m cone and calling
+# legal courses illegal. `tall_box` is upstream's grey CuboidCfg, whose footprint is the trash can's
+# to the millimetre, so it is named for the shape the validator should use.
 SLOT_ASSET_FOOTPRINT = {
-    "obstacle": ("cardboard_box", 0.12),
+    "obstacle": ("traffic_cone", 0.0),
     "crate": ("cardboard_box", 0.0),
     "tall_box": ("trash_can", 0.06),
     "low_block": ("trash_can", 0.0),
@@ -112,23 +116,19 @@ def _draw_course(rng: random.Random, num_props: int, clearance: float):
 POOL_SIZE = 256
 """Pre-validated courses kept per env-pool. See `reset_corridor_field` for why this exists."""
 
-COURSE_FILE_VERSION = 1
+COURSE_FILE_VERSION = 2
+
+PROP_SWAP_TEMPLATES = {
+    "cardboard_box": "crate",
+    "trash_can": "low_block",
+    "bedside_table": "cylinder",
+    "traffic_cone": "obstacle",
+}
+"""Which existing scene entry already spawns each validated prop; the template for its variants."""
 
 
-def _pool_from_course_file(path: str, device):
-    """Load one participant course written by the GUI editor and validate it.
-
-    Format (slot-keyed, not prop-keyed, because the six meshes are baked into the scene:
-    `reset_corridor_field` moves prims, it cannot swap which asset a slot spawns -- so a course
-    file chooses *where* the six props stand, never *which* props exist):
-
-        {"version": 1, "slots": {"obstacle": {"prop": "cardboard_box", "x": 0.4,
-         "y": -0.2, "yaw_deg": 90.0}, ..., "thin_post": null}}
-
-    A null slot is parked off-lane. The same `corridor.validate` the editor calls runs here, so a
-    course that passed in the viewport cannot silently fail here, and vice versa (D11: one
-    implementation, no second opinion).
-    """
+def _course_spec(path: str) -> dict:
+    """The participant course as ``{slot: entry or None}``, shape-checked but not yet flood-filled."""
     spec = json.loads(pathlib.Path(path).read_text())
     version = spec.get("version")
     if version != COURSE_FILE_VERSION:
@@ -137,33 +137,68 @@ def _pool_from_course_file(path: str, device):
     unknown = sorted(set(slots) - set(PROP_SLOTS))
     if unknown:
         raise ValueError(f"{path}: unknown slot(s) {unknown}; known slots are {list(PROP_SLOTS)}")
-
-    row, placements = [], []
-    for name in PROP_SLOTS:
-        entry = slots.get(name)
+    for slot, entry in slots.items():
         if entry is None:
-            row.append([PARK_X, 0.0, 0.0])
             continue
-        want = SLOT_ASSET_FOOTPRINT[name][0]
-        if entry.get("prop") not in (None, want):
+        prop = entry.get("prop") or SLOT_ASSET_FOOTPRINT[slot][0]
+        if prop not in corridor.PROPS:
             raise ValueError(
-                f"{path}: slot {name} spawns {want}, the course asks for {entry['prop']!r}. "
-                "Prop identity is fixed by the scene; move props, do not swap them."
+                f"{path}: slot {slot} asks for {prop!r}, not a validated prop ({sorted(corridor.PROPS)})"
             )
+    return slots
+
+
+def _course_poses_by_name(path: str) -> dict:
+    """Load one participant course as ``{slot: [x, y, yaw_rad]}``, null slots parked.
+
+    v2 format, slot-keyed with a free prop per slot -- prop swapping is the point, see
+    :meth:`MicroDuckCorridorEnvCfg._apply_course_meshes`:
+
+        {"version": 2, "slots": {"obstacle": {"prop": "trash_can", "x": 0.4, "y": -0.2,
+         "yaw_deg": 90.0}, ..., "thin_post": null}}
+
+    A null slot parks its prop out of the lane. The same ``corridor.validate`` the editor calls
+    gates the file here, so a course approved in the viewport cannot fail in the run, or vice
+    versa (D11: one implementation, no second opinion).
+    """
+    slots = _course_spec(path)
+
+    placements, poses = [], {}
+    for slot in PROP_SLOTS:
+        entry = slots.get(slot)
+        if entry is None:
+            poses[slot] = [PARK_X, 0.0, 0.0]
+            continue
+        prop = entry.get("prop") or SLOT_ASSET_FOOTPRINT[slot][0]
         placement = {
-            "prop": want,
+            "prop": prop,
             "x": float(entry["x"]),
             "y": float(entry["y"]),
             "yaw_deg": float(entry.get("yaw_deg", 0.0)),
         }
-        row.append([placement["x"], placement["y"], math.radians(placement["yaw_deg"])])
         placements.append(placement)
+        poses[slot] = [placement["x"], placement["y"], math.radians(placement["yaw_deg"])]
 
     verdict = corridor.validate(placements, corridor.DUCK_CLEARANCE)
     if not verdict["ok"]:
         raise ValueError(f"{path}: course refused -- " + "; ".join(verdict["problems"]))
     print(f"[corridor] loaded course {path} ({len(placements)} props, validated)", flush=True)
-    return torch.tensor([row], device=device, dtype=torch.float32)      # [1, 6, 3]
+    return poses
+
+
+def _course_poses_cached(env, path: str) -> dict:
+    """`_course_poses_by_name` once per file version -- a reset fires for many envs, not once."""
+    mtime = pathlib.Path(path).stat().st_mtime
+    if getattr(env, "_corridor_course", None) != (path, mtime):
+        env._corridor_course = (path, mtime)
+        env._corridor_course_poses = _course_poses_by_name(path)
+    return env._corridor_course_poses
+
+
+def _prop_prims(env) -> list:
+    """Prop prims this env moves on reset. Prop *meshes* change; the six slots do not (see
+    `_apply_course_meshes`), so the set of names is the same as the field task's."""
+    return list(OBSTACLE_CELLS)
 
 
 def _build_course_pool(env, num_props: tuple[int, int], clearance: float, seed: int):
@@ -218,33 +253,34 @@ def reset_corridor_field(
             (env.num_envs,), 0, device=device, dtype=torch.long
         )
 
-    key = (num_props, clearance, fixed, seed, course_file)
-    if getattr(env, "_corridor_pool_key", None) != key:
-        if course_file:
-            env._corridor_pool = _pool_from_course_file(course_file, env.device)
-        else:
-            env._corridor_pool = _build_course_pool(env, num_props, clearance, seed)
-        env._corridor_pool_key = key
-    pool = env._corridor_pool
-
-    # Which course each env gets: the one course when a file is given, otherwise a pure function of
-    # the env index when scoring and uniform noise when training.
+    poses: dict = {}
     if course_file:
-        picked = torch.zeros(len(ids), device=device, dtype=torch.long)
+        # Course mode: one authored lane, parked slots and all. Cheap because there is nothing to
+        # sample -- the flood fill already ran once when the file was read.
+        poses_by_name = _course_poses_cached(env, course_file)
+        for name in _prop_prims(env):
+            row = poses_by_name.get(name, [PARK_X, 0.0, 0.0])
+            poses[name] = torch.tensor([row] * len(ids), device=device)
     else:
-        picked = (ids % POOL_SIZE) if fixed else torch.randint(POOL_SIZE, (len(ids),), device=device)
+        key = (num_props, clearance, fixed, seed)
+        if getattr(env, "_corridor_pool_key", None) != key:
+            env._corridor_pool = _build_course_pool(env, num_props, clearance, seed)
+            env._corridor_pool_key = key
+        pool = env._corridor_pool
 
-    poses = {name: torch.zeros(len(ids), 3, device=device) for name in OBSTACLE_CELLS}
-    for slot_index, name in enumerate(PROP_SLOTS):
-        poses[name] = pool[picked, slot_index]
+        # Which course each env gets: a pure function of its index when scoring, uniform when
+        # training.
+        picked = (ids % POOL_SIZE) if fixed else torch.randint(POOL_SIZE, (len(ids),), device=device)
+        for slot_index, name in enumerate(PROP_SLOTS):
+            poses[name] = pool[picked, slot_index]
 
     # Walls are the lane. They are the same primitives upstream already spawns, so the contact
     # sensor and the ToF ray targets pick them up for free -- which is the point: the duck has to
     # treat a wall as an obstacle, and the only way to teach that is to not exempt them.
     for name, sign in (("wall_left", -1.0), ("wall_right", 1.0)):
-        poses[name][:, 1] = sign * WALL_Y
+        poses[name] = torch.tensor([[0.0, sign * WALL_Y, 0.0]] * len(ids), device=device)
 
-    for name in OBSTACLE_CELLS:
+    for name in poses:
         asset = env.scene[name]
         root_state = asset.data.default_root_state.torch[ids].clone()
         root_state[:, :3] += env.scene.env_origins[ids]
@@ -448,6 +484,11 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
             )
 
         # 2. Props sit in the lane, and only where the validator says a duck still gets through.
+        # 1b. Prop swapping, but only for a run that was handed a participant course.
+        self.course_file = os.environ.get("CORRIDOR_COURSE_FILE") or None
+        if self.course_file:
+            self._apply_course_meshes(self.course_file)
+
         self.events.obstacle_field = EventTerm(
             func=reset_corridor_field,
             mode="reset",
@@ -460,7 +501,7 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
                 "seed": int(os.environ.get("CORRIDOR_SEED", "0")),
                 # A course authored in the GUI overrides the sampler entirely; see
                 # `_pool_from_course_file` for the format and why it is slot-keyed.
-                "course_file": os.environ.get("CORRIDOR_COURSE_FILE") or None,
+                "course_file": self.course_file,
             },
         )
 
@@ -548,6 +589,41 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         #    clean. corridor-eval.sh fails if a single warning appears.
         self.sim.physics.solver_cfg.nconmax = 400
         self.sim.physics.solver_cfg.njmax = 2048
+
+    def _apply_course_meshes(self, path):
+        """Make each of the six slot prims spawn the prop the participant chose for it.
+
+        There is no runtime mesh swap to be had -- MJWarp bakes geometry when the scene is built --
+        but none is needed: the course file is known before the scene exists, so the scene is simply
+        authored to match it. Six prims in, six prims out.
+
+        That is also why the prop *slot* stays the unit of a course rather than 24 variants. Spawning
+        every prop in every slot and parking the losers looked equivalent and is not: the navigation
+        observations carry one clearance value per configured obstacle, so growing that set changes
+        the observation width and every trained checkpoint stops loading
+        (`RuntimeError: Error(s) in loading state_dict for MLPModel`). Swapping meshes in place keeps
+        observation width, contact filters and footprints at six props, and costs nothing at 2,048
+        envs. The price is that changing a course means restarting the run, which is what the editor
+        does anyway.
+        """
+        changed = 0
+        for slot, entry in _course_spec(path).items():
+            if entry is None:
+                continue
+            prop = entry.get("prop") or SLOT_ASSET_FOOTPRINT[slot][0]
+            if prop == SLOT_ASSET_FOOTPRINT[slot][0]:
+                continue
+            # deepcopy, not assignment: two scene entries must not share one spawn cfg. The shared
+            # object gets stamped with the first slot's prim path during scene build, and the second
+            # slot then fails with "A prim already exists at path: '/World/envs/env_0/cylinder'".
+            getattr(self.scene, slot).spawn = copy.deepcopy(
+                getattr(self.scene, PROP_SWAP_TEMPLATES[prop]).spawn
+            )
+            self.obstacle_footprints[slot] = navigation.ObstacleFootprintCfg(
+                size=(corridor.PROPS[prop]["x"], corridor.PROPS[prop]["y"])
+            )
+            changed += 1
+        print(f"[corridor] course meshes applied: {changed} of {len(PROP_SLOTS)} slots swapped", flush=True)
 
     def play_mode(self):
         """One fixed course, so what you watch is what the leaderboard scored.

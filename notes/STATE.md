@@ -179,3 +179,22 @@ Fix: call `isaaclab.app.sim_launcher.validate_launch(cfg, args)` between parse_e
 and ManagerBasedRLEnv(cfg) — it is the shared "apply launcher selection to the cfg" step.
 Result on the station image: scene visible in the viewport, UI responds to clicks,
 7,400+ steps, 0 pxr errors. GUI is GO for the prototype (local X; WebRTC still prod-only).
+
+## T+280 Prop swapping works; two silent bugs found on the way
+D5 revision: participants pick which prop stands in each slot, not only where.
+* `SLOT_ASSET_FOOTPRINT` was wrong for `obstacle`: upstream spawns the scaled traffic cone there,
+  we validated it as a cardboard box (0.70x0.52 m), i.e. reserving ~0.47 m more lane than the mesh
+  occupies and refusing courses that were fine. Now verified against the upstream scene cfg.
+* First swap design spawned all 4 props in all 6 slots (18 extra prims) and parked the losers.
+  It loaded, looked right, and broke checkpoints: navigation obs carry one clearance value per
+  configured obstacle, so widening that set changes obs width -> `Error(s) in loading state_dict
+  for MLPModel`. Replaced with mesh-in-place: the course file is known before the scene is built,
+  so the six slots simply spawn the chosen meshes. Six prims in, six out, obs unchanged.
+* `getattr(scene, slot).spawn = getattr(scene, template).spawn` shares one cfg object between two
+  scene entries and the second spawn reuses the first's prim path ->
+  `ValueError: A prim already exists at path '/World/envs/env_0/cylinder'`. deepcopy on assign.
+Course file is v2 now (`{"version":2,"slots":{...}}`, free prop per slot). Verified headless with
+4/6 slots swapped: loaded, validated, 3,776 steps, rc=0, 0 MJWarp warnings. Lane still does not
+finish (median_x -0.41 m, 0 arrivals) -- the launch-pocket fix is next, unchanged.
+Also: `make lint` caught a one-character typo (a docstring closed with `"` instead of `""`),
+reported 138 lines below where it actually was.
