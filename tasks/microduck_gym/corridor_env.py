@@ -100,7 +100,7 @@ def _draw_course(rng: random.Random, num_props: int, clearance: float):
                     "yaw_deg": rng.choice((0.0, 45.0, 90.0, 135.0)),
                 }
                 left, right = corridor.side_gaps(cand)
-                if max(left, right) >= clearance:
+                if max(left, right) >= clearance and corridor.spans_x(cand)[0] >= corridor.POCKET_LIMIT - 1e-6:
                     placements.append(cand)
                     break
         if len(placements) == num_props and corridor.validate(placements, clearance)["ok"]:

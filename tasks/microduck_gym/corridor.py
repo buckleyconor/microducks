@@ -34,6 +34,12 @@ WALL_THICKNESS = 0.05              # m, visual + collider thickness
 WALL_HEIGHT = 0.30                 # m, tall enough that the duck cannot hop out, short enough to see over
 START = (-HALF_L, 0.0)             # A
 FINISH = (HALF_L, 0.0)             # B
+LAUNCH_POCKET = 0.8                # m from the start line that must be free of props
+POCKET_LIMIT = START[0] + LAUNCH_POCKET
+"""No prop may intrude forward of this x. The duck starts at about x=-2.2 with a walker policy that
+cannot back up or pivot in place, so a course the flood fill calls passable is still a wall if the
+first prop sits within a stride of its nose -- measured, not guessed: with props allowed from
+x=-1.7 the lane policy spent its episodes at median_x -0.4 m and never arrived."""
 
 # --- the duck ---------------------------------------------------------------
 # Body width comes from the shipped asset's visual bounds (0.14 m). The collision mesh does not
@@ -163,6 +169,12 @@ def validate(placements, clearance=DUCK_CLEARANCE):
         gx, gy = side_gaps(p)
         if gx < 0 or gy < 0:
             problems.append(f"{name} at ({p['x']:+.2f}, {p['y']:+.2f}) pokes through the lane wall")
+        x0, _ = spans_x(p)
+        if x0 < POCKET_LIMIT - 1e-6:
+            problems.append(
+                f"{name} at ({p['x']:+.2f}, {p['y']:+.2f}) sits in the launch pocket: the duck needs "
+                f"{LAUNCH_POCKET:.2f} m clear in front of the start line, so its near edge must be at "
+                f"x >= {POCKET_LIMIT:+.2f} (it is at {x0:+.2f}). Move it down the lane.")
     if not path_exists(placements, clearance):
         # Name the narrowest row so the message is actionable rather than "unreachable".
         rows = {}
@@ -225,6 +237,10 @@ def selftest():
     check("same two, staggered along the lane so the duck can weave",
           [{"prop": table, "x": -0.6, "y": +0.25}, {"prop": can, "x": +0.6, "y": -0.25}], True)
     check("prop clipping the wall", [{"prop": box, "x": 0.0, "y": 0.55}], False)
+    check("prop inside the launch pocket",
+          [{"prop": box, "x": -1.5, "y": 0.0}], False)
+    check("same prop, just clear of the pocket",
+          [{"prop": box, "x": -1.3, "y": 0.0}], True)
 
     # Speed, because the designer calls this on every drag and the simulator calls it on every
     # reset. A rule this answers in 200 ms would feel wrong to a participant even if it were right.

@@ -198,3 +198,15 @@ Course file is v2 now (`{"version":2,"slots":{...}}`, free prop per slot). Verif
 finish (median_x -0.41 m, 0 arrivals) -- the launch-pocket fix is next, unchanged.
 Also: `make lint` caught a one-character typo (a docstring closed with `"` instead of `""`),
 reported 138 lines below where it actually was.
+
+## T+285 Launch pocket, then a 600-iter run to see if it matters
+`corridor.LAUNCH_POCKET = 0.8` m behind the start line may hold no prop; `validate` refuses with the
+near edge, the limit and the fix ("move it down the lane"), the sampler filter enforces the same
+thing, and the selftest covers both sides of the line (9/9, still 2.06 ms per validate). Reason it
+is a rule and not a tuning knob: the duck starts at x~-2.2 on a walker policy that cannot back up or
+pivot in place, so a course the flood fill calls passable is still a wall if the first prop is inside
+a stride of its nose. Warm-started run from model_2347, 2,048 envs x 600 iters, first iterations
+4.74 s; arrival rate at the end is the number that decides whether the lane claim is real.
+`scripts/gui-course.py` drafted (Kit-first editor: 24-variant stage, combo per slot,
+Validate/Save through corridor.validate). Compiles, NOT yet exercised -- the omni.ui combo/transform
+API calls are the parts most likely to be wrong.
