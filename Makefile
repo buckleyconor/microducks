@@ -115,6 +115,9 @@ task-sync: ## assert the pod's tasks/ matches this repo (a stale mount trains ye
 results: ## show the results table the event claims rest on (PVC /data/lab/results.csv; no `column` in the image)
 	@$(K) -n $(NS) exec deploy/station -- bash -lc 'cat /data/lab/results.csv' 2>/dev/null | grep -v Defaulted
 
+course-study: ## how many props a 5x1.2 lane can hold before it stops being driveable (CPU, no GPU)
+	@./scripts/course-difficulty-study.py $${COUNT:-120}
+
 p5-dryrun: ## event-day preflight, one command (add GPU=1 for a scored rollout, SERVICES=1 to test GPU handback)
 	@GPU="$${GPU:-0}" SERVICES="$${SERVICES:-0}" bash -c \
 	  'set --; [ "$$GPU" = 1 ] && set -- "$$@" --gpu; [ "$$SERVICES" = 1 ] && set -- "$$@" --services; \

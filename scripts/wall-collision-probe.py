@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
 # Copyright (c) MicroDuck Gym. SPDX-License-Identifier: CC-BY-NC-SA-4.0
+# WARNING (verified 2026-11-28): on this image a process that builds ManagerBasedRLEnv directly gets a
+# duck whose joints never move — it accepts saturated velocity commands and stands still, because the
+# actuators are driven by the `isaaclab play` pipeline. So anything THIS script says about what the duck
+# *does* (pushed out, stayed put, moved N metres) is a measurement of a frozen duck and means nothing.
+# What stays valid is the static introspection: USD prim structure, schemas, and mj_model/mj_data records
+# (geoms, sizes, positions, contype/conaffinity) — those do not require a walking duck.
+# Behavioural questions go through the env instead: CORRIDOR_TRACE / CORRIDOR_TELEPORT_Y in
+# tasks/microduck_gym/corridor_env.py, run under scripts/corridor-eval.sh.
 """Does the side wall actually collide with the duck?
 
 The observation that prompted this: in the corridor task, `Episode_Termination/field_boundary`

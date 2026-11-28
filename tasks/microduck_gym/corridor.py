@@ -124,6 +124,86 @@ def _raster(placements, inflate=0.0):
     return grid, ny, nx
 
 
+def _route(placements, clearance):
+    """(reachable, route_length_m) for a disc robot needing `clearance` of room.
+
+    Same flood fill `path_exists` has always done, plus the distance so the route can be *measured*
+    rather than merely pronounced passable. Length is counted over 4-connected cells, which slightly
+    overestimates a smooth line through the lane; it is used for comparing courses, not for physics.
+    """
+    grid, ny, nx = _raster(placements, inflate=clearance / 2.0)
+    band = HALF_W - clearance / 2.0        # the duck's centre line may not approach a wall
+    for gy in range(ny):
+        if abs((gy + 0.5) * GRID - HALF_W) > band:
+            grid[gy] = bytearray(b"\x01" * nx)
+    start_col = 0
+    finish_col = nx - 1
+    if grid[ny // 2][start_col] or grid[ny // 2][finish_col]:
+        return False, None
+    seen = [bytearray(nx) for _ in range(ny)]
+    dist = [None] * ny
+    for gy in range(ny):
+        dist[gy] = [0.0] * nx
+    q = deque()
+    for gy in range(ny):
+        if not grid[gy][start_col]:
+            seen[gy][start_col] = 1
+            dist[gy][start_col] = 0.0
+            q.append((gy, start_col))
+    while q:
+        gy, gx = q.popleft()
+        if gx == finish_col:
+            return True, dist[gy][gx]
+        for dy, dx, step in ((1, 0, GRID), (-1, 0, GRID), (0, 1, GRID), (0, -1, GRID)):
+            ny2, nx2 = gy + dy, gx + dx
+            if 0 <= ny2 < ny and 0 <= nx2 < nx and not seen[ny2][nx2] and not grid[ny2][nx2]:
+                seen[ny2][nx2] = 1
+                dist[ny2][nx2] = dist[gy][gx] + step
+                q.append((ny2, nx2))
+    return False, None
+
+
+def max_bottleneck(placements, ceiling=0.6):
+    """How wide the *widest* A->B route is, in metres of duck clearance.
+
+    `path_exists` answers a yes/no question at one clearance, and yes/no is not enough to explain a
+    79% crash rate. A lane can be technically passable at 0.30 m and still demand that the duck drive
+    the full 5 m down a hairline thread — which is a *skill*, and 200 iterations is not a skill. This
+    is the measurement that separates "the course is impossible" from "the course is possible and this
+    policy cannot drive it yet", and it is the number an event should use to decide how many props to
+    put in a lane: raise the count until the widest route stops being comfortably wider than the duck.
+
+    Bisection over the clearance parameter, because passability is monotone in it: if a route exists at
+    0.5 m it exists at 0.3 m. Six halvings is 2 cm of resolution on a 2 cm grid, and each step is one
+    flood fill on a 250x60 grid, so the worst case is ~10 ms — which is why `validate` keeps it off the
+    hot path and only the designer and the CLI ask for it.
+    """
+    lo, hi = 0.0, ceiling
+    ok, _ = _route(placements, lo + 1e-6)
+    if not ok:
+        return 0.0
+    while hi - lo > 0.02:
+        mid = (lo + hi) / 2.0
+        if _route(placements, mid)[0]:
+            lo = mid
+        else:
+            hi = mid
+    return round(lo, 2)
+
+
+def difficulty(placements, clearance=DUCK_CLEARANCE):
+    """One dict describing how hard a lane is to *drive*, not just whether it can be driven."""
+    ok, length = _route(placements, clearance)
+    bottle = max_bottleneck(placements)
+    return {
+        "passable": ok,
+        "route_m": round(length, 2) if length else None,
+        "detour": round(length / LANE_LENGTH, 2) if length else None,
+        "bottleneck_m": bottle,
+        "margin_m": round(bottle - clearance, 2),
+    }
+
+
 def path_exists(placements, clearance=DUCK_CLEARANCE):
     """Is there a continuous A->B route for a duck that needs `clearance` of room?
 
@@ -136,31 +216,7 @@ def path_exists(placements, clearance=DUCK_CLEARANCE):
     0.25 m to spare on each side, because the duck's centre was allowed to sit 0.25 m from a wall it
     would have been touching.
     """
-    grid, ny, nx = _raster(placements, inflate=clearance / 2.0)
-    band = HALF_W - clearance / 2.0        # the duck's centre line may not approach a wall
-    for gy in range(ny):
-        if abs((gy + 0.5) * GRID - HALF_W) > band:
-            grid[gy] = bytearray(b"\x01" * nx)
-    start_col = 0
-    finish_col = nx - 1
-    if grid[ny // 2][start_col] or grid[ny // 2][finish_col]:
-        return False
-    seen = [bytearray(nx) for _ in range(ny)]
-    q = deque()
-    for gy in range(ny):
-        if not grid[gy][start_col]:
-            seen[gy][start_col] = 1
-            q.append((gy, start_col))
-    while q:
-        gy, gx = q.popleft()
-        if gx == finish_col:
-            return True
-        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            ny2, nx2 = gy + dy, gx + dx
-            if 0 <= ny2 < ny and 0 <= nx2 < nx and not seen[ny2][nx2] and not grid[ny2][nx2]:
-                seen[ny2][nx2] = 1
-                q.append((ny2, nx2))
-    return False
+    return _route(placements, clearance)[0]
 
 
 def validate(placements, clearance=DUCK_CLEARANCE):

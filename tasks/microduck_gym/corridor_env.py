@@ -79,6 +79,39 @@ PROP_SLOTS = ("obstacle", "crate", "tall_box", "low_block", "cylinder", "thin_po
 PARK_X = -(HALF_L + 1.0)
 """Unused props go here, outside the lane behind the start line where the duck cannot reach them."""
 
+# How much *slack* a sampled lane must leave, on top of what the duck needs. This is the answer to a
+# measurement, not a tuning guess: `scripts/course-difficulty-study.py` draws the sampler's own courses
+# and reports the width of the widest A->B route. At 3 props the median lane leaves 0.08 m of slack and
+# one lane in ten has 0.00 m — not because `validate` is wrong, but because the cheap per-prop filter
+# lets a prop hug a wall provided it leaves room on its other side, and four of those add up to a
+# needle. A clean 200-iteration run crashed in 79% of episodes with a median lifetime of 2.5 s against
+# exactly that distribution, which is not a scared policy, it is an undriveable lane set.
+#
+# So sampled courses are validated at DUCK_CLEARANCE + POOL_SLACK: the pool becomes lanes a duck can be
+# *taught* to drive. What a participant is promised does not change — the editor still validates at
+# DUCK_CLEARANCE and says so — this only stops the training pool being a set of impossible final exams.
+POOL_SLACK = float(os.environ.get("CORRIDOR_POOL_SLACK", "0.10"))
+
+
+def _num_props_range():
+    """Props per sampled lane, from `CORRIDOR_NUM_PROPS` ("2" or "2-4"). Default 2-3.
+
+    Moved off the original (3, 5) because of the same table: at 5 props the median widest-route margin
+    is +0.04 m and the tenth percentile is +0.00 m, so most of what the sampler would hand a policy for
+    15 minutes was a thread. Fewer props also keeps the lane legible on a projector, which is the other
+    half of the event.
+    """
+    raw = os.environ.get("CORRIDOR_NUM_PROPS", "2-3")
+    try:
+        if "-" in raw:
+            lo, hi = raw.split("-", 1)
+            lo, hi = int(lo), int(hi)
+        else:
+            lo = hi = int(raw)
+    except ValueError:
+        lo, hi = 2, 3
+    return max(1, lo), min(len(PROP_SLOTS), max(lo, hi))
+
 # Which prop asset each slot actually spawns. Verified against the upstream scene cfg rather than
 # guessed, because the first version of this table was wrong: `obstacle` is the scaled traffic cone,
 # not a cardboard box, so the validator was reserving 0.70 x 0.52 m for a 0.23 m cone and calling
@@ -118,10 +151,12 @@ def _draw_course(rng: random.Random, num_props: int, clearance: float):
                     "yaw_deg": rng.choice((0.0, 45.0, 90.0, 135.0)),
                 }
                 left, right = corridor.side_gaps(cand)
-                if max(left, right) >= clearance and corridor.spans_x(cand)[0] >= corridor.POCKET_LIMIT - 1e-6:
+                # The slack is applied here as well as in the final validate call: filtering at the
+                # duck's own clearance and then asking the grid for more just wastes candidates.
+                if max(left, right) >= clearance + POOL_SLACK and corridor.spans_x(cand)[0] >= corridor.POCKET_LIMIT - 1e-6:
                     placements.append(cand)
                     break
-        if len(placements) == num_props and corridor.validate(placements, clearance)["ok"]:
+        if len(placements) == num_props and corridor.validate(placements, clearance + POOL_SLACK)["ok"]:
             break
     course = {}
     for i, cand in enumerate(placements):
@@ -723,7 +758,7 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
             func=reset_corridor_field,
             mode="reset",
             params={
-                "num_props": (3, 5),
+                "num_props": _num_props_range(),
                 "clearance": corridor.DUCK_CLEARANCE,
                 # Side channel on purpose: the train CLI has no route to an event term's params that
                 # is not `presets=`, and a scored run must be able to replay one exact course.
