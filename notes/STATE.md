@@ -348,3 +348,24 @@ API calls are the parts most likely to be wrong.
 * Next: move the trace into the env as a `CORRIDOR_TRACE=1` term, re-run under `play`, and only then
   redo the cone/wall push test. Until that is done, the prop-solidity question stays open, and so does
   whether participants' props physically block anything.
+
+## The axis "compensation" was a wall laid across the lane
+* `mj_model` printed geom_size [0.06, 0.15, 2.56] for an authored (5.12, 0.12, 0.30) box. Read as a
+  converter permutation, that looked like a bug to pre-compensate, so the authoring was pre-permuted.
+  What it actually did was rotate the slab so it crossed the lane near the start line.
+* The tell was not the crash rate, it was the coincidence: two unrelated checkpoints (model_2946 and
+  model_199) both stopped at `best_x` = -2.15 and -2.17. Different policies do not converge on the
+  same furthest point; a barrier does. Reverting the compensation (recipe v7, authored in lane order):
+  crashed 84.6% -> 16.4%, and the duck escapes sideways again (lane_exit 79.5%) exactly as it does when
+  the walls are visual.
+* Consequence: the 200-iteration run in `2026-11-28_22-14-40` was trained against that slab, so it is
+  not a usable policy, and the eval numbers logged from it describe the slab world. A clean retrain is
+  running now (200 iters, 2,048 envs) and already reproduces the good signature: `field_boundary
+  0.0000`, `obstacle_collision` 0.46, and 4.89 s/iter against the slab run's 7.3 — the slab was
+  generating contacts of its own.
+* Another harness gotcha, logged because it cost a cycle: prints from a reward term under `isaaclab play`
+  appear **once** in the log, not every `print_every`. Step capture (CUDA graph) executes the term body at
+  capture time; only a post-capture call reaches the log. So (a) an in-env trace cannot stream under
+  `play`, and (b) the single `[corridor]` line an eval prints is the final cumulative state — it checks
+  out (episodes x mean-length arithmetic closes: 8,960 steps x 4 envs / 73 episodes = 491 steps = 9.8 s,
+  matching the reported 5.8 s median plus clock-capped tails) — but it is one sample, not a stream.

@@ -63,6 +63,8 @@ K -n "$NS" exec deploy/station -- bash -lc "
   cd /workspace/isaaclab
   export PYTHONPATH=/data/lab-tasks CORRIDOR_FIXED=1 CORRIDOR_SEED=$SEED
   ${COURSE:+export CORRIDOR_COURSE_FILE=$COURSE}
+  ${CORRIDOR_TRACE:+export CORRIDOR_TRACE=$CORRIDOR_TRACE CORRIDOR_TRACE_EVERY=${CORRIDOR_TRACE_EVERY:-25}}
+  ${CORRIDOR_TELEPORT_Y:+export CORRIDOR_TELEPORT_Y=$CORRIDOR_TELEPORT_Y}
   timeout $((SECONDS_RUN + 150)) uv run --project /workspace/isaaclab --no-sync isaaclab play \\
     --task IsaacContrib-Corridor-MicroDuck --rl_library rsl_rl \\
     --checkpoint '$CKPT' --num_envs $ENVS --visualizer none > $LOG 2>&1

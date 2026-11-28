@@ -380,7 +380,7 @@ def _lane_wall_usd(size: tuple[float, float, float]) -> str:
     # v2 in the name is not decoration: the first version of this asset had no defaultPrim, and a
     # generated asset that loads as an unresolved reference is exactly the kind of half-fixed file a
     # size-only cache would keep serving forever. Content revisions belong in the filename.
-    name = "lane_wall_v6_{}x{}x{}".format(*(f"{s:.3f}" for s in size))
+    name = "lane_wall_v7_{}x{}x{}".format(*(f"{s:.3f}" for s in size))
     path = out_dir / f"{name}.usd"
     # Recipe sidecar, not a size check. A generated asset that is merely *present* is how this task
     # nearly shipped a wall with no articulation root: the filename encoded only the dimensions, so
@@ -391,16 +391,16 @@ def _lane_wall_usd(size: tuple[float, float, float]) -> str:
         if sidecar.read_text().strip() == name:
             return str(path)
 
-    # The converter takes the mesh from a Z-up stage into a Y-up MJCF world, and it does that to the
-    # *vertices* — not to the geom frame. Measured on the first wall that made it into the solver:
-    # authored (5.12, 0.12, 0.30), mj_model reported geom_size [0.06, 0.15, 2.56], a left cyclic shift
-    # of the half-extents. A wall whose length runs along the vertical axis and whose height runs
-    # along the lane is a wall the duck walks past, which is exactly what the push test kept saying.
-    # So the box is authored in the converter's axis order and the call site reads in lane order.
-    # If this ever needs re-deriving, `newton-model-dump.py` prints geom_size for the wall next to
-    # the cone's; the cone is the control and it is nearly axisymmetric, which is why the props never
-    # showed the bug.
-    hx, hy, hz = (v / 2.0 for v in (size[2], size[0], size[1]))
+    # Authored in lane order, and the compensation that used to be here is the story of why.
+    # `mj_model` reported geom_size [0.06, 0.15, 2.56] for an authored (5.12, 0.12, 0.30) box, which
+    # looked like the Z-up->Y-up converter permuting the mesh axes, so the authoring was "fixed" by
+    # pre-permuting the size tuple. That put a 5.12 m slab across the lane near the start line: two
+    # different policies then both stopped at best_x = -2.15 and -2.17, which is not a behavioural
+    # similarity, it is a wall in the wrong place, and it made every checkpoint look collapsed.
+    # Lesson kept: a geom_size from the solver is a claim about a *hull*, not a licence to rewrite the
+    # authoring. The wall is authored as it looks and is, as before, not a barrier — see D12.
+    hx, hy, hz = (v / 2.0 for v in size)
+
     points = [
         (-hx, -hy, -hz), (hx, -hy, -hz), (hx, hy, -hz), (-hx, hy, -hz),
         (-hx, -hy, hz), (hx, -hy, hz), (hx, hy, hz), (-hx, hy, hz),
@@ -533,6 +533,28 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
     st["steps"] += 1.0
     st["step"] += 1
 
+    # Trace inside the term, not in a standalone script. That is not a style preference: on this image
+    # a hand-rolled process that builds ManagerBasedRLEnv directly gets a duck whose joints never move
+    # (it accepts saturated velocity commands and stands still), because the actuators are driven by the
+    # `isaaclab play` pipeline — see notes/STATE.md. A reward term runs in whatever harness the caller
+    # uses, which is the same reason arrival_monitor exists instead of its own script.
+    if os.environ.get("CORRIDOR_TRACE") == "1" and st["step"] % int(os.environ.get("CORRIDOR_TRACE_EVERY", "25")) == 0:
+        e = int(os.environ.get("CORRIDOR_TRACE_ENV", "0"))
+        y_local = float(env.scene["robot"].data.root_link_pos_w.torch[e, 1] - env.scene.env_origins[e, 1])
+        try:
+            jvel = float(env.scene["robot"].data.joint_vel.torch[e].abs().mean())
+        except Exception:  # noqa: BLE001
+            jvel = float("nan")
+        act = getattr(env.action_manager, "action", None)
+        amax = float(act[e].abs().max()) if act is not None else float("nan")
+        print(
+            f"[trace] iter={st['step']} x={float(x[e]):+.2f} y={y_local:+.2f} "
+            f"prox={float(wall_proximity(env)[e]):.2f} |act|={amax:.3f} |jvel|={jvel:.2f} "
+            f"len={int(env.episode_length_buf[e])} crashed={int(st['crashed'][e])} "
+            f"exit={int(st['exited'][e])}",
+            flush=True,
+        )
+
     # Detect the reset by the episode counter going DOWN, not by it reading zero. The first version
     # looked for `episode_length_buf == 0`, which never fires: reward terms run after the reset has
     # already been applied and the counter re-initialised, so an env that has just started a fresh
@@ -629,6 +651,25 @@ class CorridorSceneCfg(MicroDuckObstacleSceneCfg):
     """
 
 
+def probe_place_duck(env, env_ids, offset_y: float = 0.70, height: float = 0.06) -> None:
+    """Reset event that puts the duck *inside* a wall, for `CORRIDOR_TELEPORT_Y`.
+
+    A push test belongs inside the env for the same reason the trace does: the standalone versions were
+    run against a duck whose actuators never started, so "it did not get pushed out" measured nothing.
+    Here the harness is the one that works — `isaaclab play` — and the question is asked the only way it
+    can be answered: place the duck so its shell overlaps the wall, release it, and read out whether the
+    solver ejects it (position relaxing back inside the lane) or leaves it parked inside the geometry.
+    """
+    asset = env.scene["robot"]
+    ids = env_ids if torch.is_tensor(env_ids) else torch.arange(len(env_ids), device=env.device)
+    root = asset.data.default_root_state[ids].clone()
+    root[:, :3] += env.scene.env_origins[ids]
+    root[:, 1] = env.scene.env_origins[ids, 1] + offset_y
+    root[:, 2] = height
+    asset.write_root_pose_to_sim_index(root_pose=root[:, :7], env_ids=ids)
+    asset.write_root_velocity_to_sim_index(root_velocity=torch.zeros(len(ids), 6, device=env.device), env_ids=ids)
+
+
 @configclass
 class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
     """The event's environment: same duck, same sensors, a lane instead of a field."""
@@ -668,6 +709,15 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         self.course_file = os.environ.get("CORRIDOR_COURSE_FILE") or None
         if self.course_file:
             self._apply_course_meshes(self.course_file)
+
+        # Diagnostic only, and off unless asked for: teleport the duck inside a wall on every reset so
+        # the push test runs through `play`, where the duck can actually walk.
+        if os.environ.get("CORRIDOR_TELEPORT_Y"):
+            self.events.probe_place = EventTerm(
+                func=probe_place_duck,
+                mode="reset",
+                params={"offset_y": float(os.environ["CORRIDOR_TELEPORT_Y"])},
+            )
 
         self.events.obstacle_field = EventTerm(
             func=reset_corridor_field,
