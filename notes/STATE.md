@@ -150,3 +150,22 @@ sudo microk8s stop && sudo systemctl stop docker && sync && sudo shutdown -h now
 ```
 
 Nothing in this prototype lives only in RAM.
+
+## T+265 GUI: root cause found, X13 retracted
+X13 ("GUI impossible on this image, USD ABI clash") was wrong. The image holds two
+pxr builds — venv `usd-exchange` 3.0.1 = USD 0.26.8, Kit's own = USD 0.25.11, which is
+what `/isaac-sim/extscache/omni.usd.libs-1.0.3+187cf21b` was built against. Whoever
+imports pxr first wins. `isaaclab play` resolves the env cfg *before* starting Kit, so
+`corridor_env.py` -> `obstacle_avoidance_env_cfg.py` -> pxr pulls 26.8 into the process
+and Kit's USD libs then fail (measured 89 `pxrInternal_v0_25_11` undefined symbols, exit 1).
+Reproduced the same failure in NVIDIA's own `nvcr.io/nvidia/isaac-lab:3.0.0` by importing
+pxr before AppLauncher (83 errors, no window) — it is an ordering bug, not an image defect.
+
+`scripts/gui-play.py` starts Kit first, then imports the task. Result on our image:
+POST_KIT_PXR (0,25,11), 0 pxr errors, corridor env built, checkpoint loaded, rollout
+running (6200+ steps), and window `0x3400009 "Isaac Lab 3.0.0" ("IsaacSim") 1440x900`
+mapped on :0. Viewport pixels still look dark/unrendered (41.8% pure black, 3400 unique
+colours, 0.00% motion in the sampled centre) — needs the live eye of someone at the
+screen plus a `--viz kit` render-mode check before this is called a pass.
+Also recorded: `isaaclab play` in this image always pre-imports pxr, so the *play CLI*
+cannot show a GUI here; gui-play.py is the supported path forward.

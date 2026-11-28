@@ -215,6 +215,9 @@ def corridor_progress(env) -> torch.Tensor:
     stage has to be the one the duck is actually chasing.
     """
     robot_x = (env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]) + HALF_L
+    # Side effect, and deliberately driven from here: see arrival_monitor's note on why the
+    # instrumentation rides on a term that demonstrably runs instead of its own zero-weight term.
+    arrival_monitor(env)
     return robot_x.clamp(0.0, LANE_LENGTH) / LANE_LENGTH
 
 
@@ -234,8 +237,15 @@ def wall_contact(env, sensor_name: str = "wall_contacts", threshold: float = 1.0
     return (history.norm(dim=-1) > threshold).flatten(start_dim=1).any(dim=-1).float()
 
 
-def arrival_monitor(env, print_every: int = 500, finish_tolerance: float = 0.1) -> torch.Tensor:
-    """Log how often the duck actually finishes the lane. Returns zeros; it is here for the side effect.
+def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -> torch.Tensor:
+    """Log how often the duck actually finishes the lane. Returns zeros; called for its side effect
+    from `corridor_progress` rather than as its own term.
+
+    A dedicated zero-weight `arrival_monitor` reward term was tried first and printed nothing across
+    two complete runs, on both the 32-env and 2,048-env settings -- so whatever the term manager does
+    with weightless terms, it is not "compute it every step" as advertised. Instrumentation belongs on
+    a code path that is observed to run: `progress` shows up in TensorBoard changing, so it runs, and
+    it now drives this.
 
     Mean reward cannot answer the only question the event asks. The 250-iteration lane run sat at
     "reward 24" while its arrival term was 0.09 -- it was walking forward, not finishing. This keeps
@@ -254,6 +264,7 @@ def arrival_monitor(env, print_every: int = 500, finish_tolerance: float = 0.1) 
             "crashed": torch.zeros(env.num_envs, dtype=torch.bool, device=env.device),
             "steps": torch.zeros(env.num_envs, device=env.device),
             "max_x": torch.full((env.num_envs,), -LANE_LENGTH, device=env.device),
+            "prev_len": torch.zeros(env.num_envs, device=env.device),
             "episodes": 0,
             "arrived": 0,
             "crashes": 0,
@@ -270,11 +281,14 @@ def arrival_monitor(env, print_every: int = 500, finish_tolerance: float = 0.1) 
     st["steps"] += 1.0
     st["step"] += 1
 
-    # An env whose episode counter is 0 has just been reset, so the flags still held by that row
-    # belong to the episode that just ended. Anything <= 1 step old is the initial reset of the run,
-    # not an episode, and is not counted -- counting it would flatter the crash-free rate at the
-    # start of every run.
-    closed = (env.episode_length_buf == 0) & (st["steps"] > 1.0)
+    # Detect the reset by the episode counter going DOWN, not by it reading zero. The first version
+    # looked for `episode_length_buf == 0`, which never fires: reward terms run after the reset has
+    # already been applied and the counter re-initialised, so an env that has just started a fresh
+    # episode is never observed at 0 and the monitor silently recorded nothing for 100+ iterations.
+    length = env.episode_length_buf.float()
+    closed = length < st["prev_len"]
+    st["prev_len"] = length.clone()
+    closed &= st["steps"] > 1.0
     if bool(closed.any()):
         rows = closed.nonzero().flatten()
         st["episodes"] += int(len(rows))
@@ -454,8 +468,6 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
             weight=-2.0,
             params={"sensor_name": "wall_contacts", "threshold": 1.0},
         )
-        # Free instrumentation: arrivals, crashes, median time. Contributes nothing to the reward.
-        self.rewards.arrival_monitor = RewTerm(func=arrival_monitor, weight=0.0)
 
         # 7. The lane is 1.2 m wide, so 14 m of env spacing is generous; keep it, because the props
         #    parked outside the lane still belong to an env and envs must not share geometry.
