@@ -279,3 +279,23 @@ API calls are the parts most likely to be wrong.
   2. Spawn the wall from the cone's own USD with an anisotropic scale. Ugly as a barrier, decisive as
      an experiment: props demonstrably stop the duck (31% crash rate), so if a cone-walled lane stops
      it too, the problem is my authored asset; if not, it is how this task's walls are declared.
+
+## Where the wall actually is (end of this thread of work)
+* `newton-model-dump.py` decodes MJWarp's MuJoCo name blob (`mj_model.names` + `name_geomadr`, or
+  `mujoco.mj_id2name`). It shows the walls ARE in the solver as bodies AND geoms:
+  `_World_envs_env_0_wall_left` and `/World/envs/env_0/wall_left/lane_wall_102`, side by side with
+  `/World/envs/env_0/Obstacle/S_TrafficCone_83`. So this is not a "the asset did not import" problem.
+* Added the collision approximation the cone's exporter supplies and mine lacked:
+  `PhysicsMeshCollisionAPI.approximation = "convexHull"` (recipe v5). Env builds, evals run, no
+  warnings. The push test still says the duck stays where it was put: y=+0.80 settles at 0.804.
+* So the open question is now narrow and instrumented: does the wall geom have a usable *shape*
+  (geom_type / geom_dataid / mesh face count / contype / conaffinity / group) or is it a zero-face
+  mesh? Next dump prints those per geom for wall vs cone side by side; that is one ~4-minute run.
+* Two fixes waiting behind that answer, in order of preference:
+  1. if the shape is wrong: spawn the walls through the props' own path (`spawn_fixed_prop`, the
+     SimReady variant set that is proven to collide) instead of a hand-authored asset;
+  2. if the shape is right and pairs still do not form: stop authoring a wall at all and make the lane
+     edges ordinary obstacles — the same slot machinery that already stops the duck 31% of the time.
+* Explicitly NOT done: no retrain started. Every arrival number from before this fix describes a lane
+  with painted-on walls, and starting a fresh 600-iteration run before the wall collides would just
+  produce another number with that caveat attached.

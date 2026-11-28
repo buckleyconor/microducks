@@ -337,7 +337,7 @@ def _lane_wall_usd(size: tuple[float, float, float]) -> str:
     # v2 in the name is not decoration: the first version of this asset had no defaultPrim, and a
     # generated asset that loads as an unresolved reference is exactly the kind of half-fixed file a
     # size-only cache would keep serving forever. Content revisions belong in the filename.
-    name = "lane_wall_v4_{}x{}x{}".format(*(f"{s:.3f}" for s in size))
+    name = "lane_wall_v5_{}x{}x{}".format(*(f"{s:.3f}" for s in size))
     path = out_dir / f"{name}.usd"
     # Recipe sidecar, not a size check. A generated asset that is merely *present* is how this task
     # nearly shipped a wall with no articulation root: the filename encoded only the dimensions, so
@@ -378,7 +378,12 @@ def _lane_wall_usd(size: tuple[float, float, float]) -> str:
     # and it demonstrably collides. Every schema added "just in case" here is a schema whose absence
     # from the working asset would have to be explained later.
     UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
-    UsdPhysics.MeshCollisionAPI.Apply(mesh.GetPrim())
+    collision = UsdPhysics.MeshCollisionAPI.Apply(mesh.GetPrim())
+    # The step that actually makes it collide. Without an approximation the geom reaches MJWarp as a
+    # raw triangle soup — the geom exists (`/World/envs/env_0/wall_left/lane_wall_102` is in mj_model's
+    # geom list, verified), it simply never produces a contact against the duck's spheres. The cone
+    # gets a hull from its exporter, which is the only reason props stop the duck and walls did not.
+    collision.GetApproximationAttr().Set("convexHull")
     if not stage.GetRootLayer().Save():
         raise RuntimeError(f"could not write the lane wall asset to {path}")
     sidecar.write_text(name + "\n")
