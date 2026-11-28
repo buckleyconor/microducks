@@ -253,3 +253,29 @@ API calls are the parts most likely to be wrong.
   Three of its claims were wrong on first draft and are now checked against the box: the pod label is
   `app=microduck-station` (not `station`), snapshots live on the host at /srv/microduck/backup (not in
   the pod), and `make station IMAGE=…` does nothing -- the image is hard-coded twice in the manifest.
+
+## The walls were decoration; the first fix attempt does not fix it
+* Push test (teleport the duck, release, let the solver settle): y=+0.68 settles at 0.692, +0.80 at
+  0.803. The wall spans |y| 0.59-0.71. Nothing pushed it out. Upstream spawns walls as
+  `tall_box.replace(...)` and `tall_box` is a `CuboidCfg` that asks for `collision_enabled=True` and
+  delivers a subtree with no collision API in it. 59% `field_boundary` = walking through a painted
+  line; the wall penalty was attached to a sensor watching untouchable geometry.
+* Fix attempt 1: author a collision box USD with pxr (`_lane_wall_usd`), spawn it like the cone
+  (`UsdFileCfg` + kinematic rigid body). Four failures found on the way, each one a lesson:
+  no `defaultPrim` -> every wall prim an unresolved reference; a size-only filename cache served the
+  previous recipe's file -> now a recipe sidecar; the asset's defaultPrim being the Mesh itself ->
+  no articulation for the Newton view, it has to be an Xform wrapper with the Mesh as a child
+  (that is how the cone is built); and `wall.prim_path` must point at the wrapper.
+* Result: the env builds, `Read 1 mesh prims under /World/envs/env_0/wall_left with 8 vertices and 12
+  faces`, the mesh is in the USD with PhysicsCollisionAPI + PhysicsMeshCollisionAPI. But a fresh eval
+  on the newest checkpoint prints **lane_exit=77.5%** with `best_x=1.13m` (so the |x| branch cannot
+  have fired): the duck still walks out sideways. The wall is present and still not colliding.
+* Added to the arrival monitor: `lane_exit` is now counted and printed (`lane_exit=xx.x%`), which
+  makes "the walls are decoration" readable out of a 3-minute eval instead of requiring TensorBoard
+  termination tags that the eval never writes. This is the number that settles it, both ways.
+* Two candidate next probes, both cheap, neither run yet:
+  1. Dump the Newton/MJWarp model's bodies and geoms and grep for the wall. USD presence is not
+     physics presence, and that distinction is exactly where this has been hiding.
+  2. Spawn the wall from the cone's own USD with an anisotropic scale. Ugly as a barrier, decisive as
+     an experiment: props demonstrably stop the duck (31% crash rate), so if a cone-walled lane stops
+     it too, the problem is my authored asset; if not, it is how this task's walls are declared.

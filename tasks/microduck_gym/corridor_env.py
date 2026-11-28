@@ -306,6 +306,110 @@ def lane_exit(env, margin: float = 0.25) -> torch.Tensor:
     return (relative[:, 1].abs() > HALF_W + margin) | (relative[:, 0].abs() > HALF_L + margin)
 
 
+def _lane_wall_usd(size: tuple[float, float, float]) -> str:
+    """Author a collision-bearing box USD and return its path. Idempotent; generated once per size.
+
+    Why this function exists at all, stated plainly because it is the load-bearing fact of the whole
+    corridor task: `sim_utils.CuboidCfg` — which is what upstream spawns `wall_left`/`wall_right`
+    from (`wall_left = tall_box.replace(...)`) — produces a prim subtree in this image with **no
+    collision API anywhere in it**, so the walls were decoration. Measured, not inferred: the duck was
+    teleported to y = +0.68 and +0.80, inside and past the wall's own volume (the wall spans
+    |y| 0.59–0.71), released, and the solver left it at 0.692 and 0.803. Nothing pushed it out. The
+    59% `field_boundary` termination rate was the duck walking through a painted line, and the
+    `wall_contact` penalty was a term attached to a sensor watching geometry that cannot be touched.
+
+    The traffic cone, by contrast, spawns from `UsdFileCfg` and carries `PhysicsCollisionAPI` +
+    `PhysicsMeshCollisionAPI` on its Mesh — and it *does* collide (31% of episodes end on prop
+    contact). So the pipeline honours those two APIs and the fix is to hand the walls geometry that
+    already has them, rather than to keep fighting a shape spawner that silently drops them.
+
+    Authored at final size on purpose: the cone proves anisotropic `scale=` works, but a lane whose
+    collider is a scaled unit cube is a lane whose collider depends on how the converter handles
+    non-uniform scale. One box, one size, one file named after its dimensions.
+
+    Z-up, meters, 8 vertices / 6 quads, centred on the origin so the prim's own position is the
+    wall's centre exactly as `init_state.pos` sets it.
+    """
+    from pxr import Usd, UsdGeom, UsdPhysics  # after Kit, like everything else here
+
+    out_dir = pathlib.Path(os.environ.get("CORRIDOR_ASSET_DIR", "/data/lab/assets"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # v2 in the name is not decoration: the first version of this asset had no defaultPrim, and a
+    # generated asset that loads as an unresolved reference is exactly the kind of half-fixed file a
+    # size-only cache would keep serving forever. Content revisions belong in the filename.
+    name = "lane_wall_v4_{}x{}x{}".format(*(f"{s:.3f}" for s in size))
+    path = out_dir / f"{name}.usd"
+    # Recipe sidecar, not a size check. A generated asset that is merely *present* is how this task
+    # nearly shipped a wall with no articulation root: the filename encoded only the dimensions, so
+    # the second version of the recipe reused the first version's file and the failure looked like a
+    # physics mystery. If the recipe string changes, the file is rewritten.
+    sidecar = path.with_suffix(".recipe")
+    if path.is_file() and path.stat().st_size > 0 and sidecar.is_file():
+        if sidecar.read_text().strip() == name:
+            return str(path)
+
+    hx, hy, hz = (s / 2.0 for s in size)
+    points = [
+        (-hx, -hy, -hz), (hx, -hy, -hz), (hx, hy, -hz), (-hx, hy, -hz),
+        (-hx, -hy, hz), (hx, -hy, hz), (hx, hy, hz), (-hx, hy, hz),
+    ]
+    # Outward-facing quads (right-hand rule), so the hull is not inside-out for whichever
+    # collision approximation the converter picks.
+    faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+
+    stage = Usd.Stage.CreateNew(str(path))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    # Shape copied off the working asset, not invented: the cone's defaultPrim is an Xform and the
+    # colliding Mesh is its CHILD. Authoring the defaultPrim as the Mesh itself (the obvious choice)
+    # produces a stage that imports cleanly, reports no errors, and yields no articulation for the
+    # Newton rigid-object view — "No articulations matching pattern .../wall_left". The wrapper is
+    # where Isaac Lab puts the rigid body, so the wrapper has to exist.
+    root = UsdGeom.Xform.Define(stage, "/Root")
+    stage.SetDefaultPrim(root.GetPrim())
+    mesh = UsdGeom.Mesh.Define(stage, "/Root/lane_wall")
+    # Plain python lists: pxr coerces them, and this image's Vt bindings have already cost
+    # enough time (GetTypeName yes, GetType().typeName no). Let the attributes coerce.
+    mesh.CreatePointsAttr(list(points))
+    mesh.CreateFaceVertexCountsAttr([4] * 6)
+    mesh.CreateFaceVertexIndicesAttr([i for quad in faces for i in quad])
+    mesh.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+    # Exactly the cone's two APIs and nothing more — no ArticulationRootAPI, because the cone has none
+    # and it demonstrably collides. Every schema added "just in case" here is a schema whose absence
+    # from the working asset would have to be explained later.
+    UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
+    UsdPhysics.MeshCollisionAPI.Apply(mesh.GetPrim())
+    if not stage.GetRootLayer().Save():
+        raise RuntimeError(f"could not write the lane wall asset to {path}")
+    sidecar.write_text(name + "\n")
+    return str(path)
+
+
+def _wall_spawn_cfg(usd_path: str):
+    """Spawn cfg for one wall: a kinematic rigid body whose own USD carries the collider.
+
+    Deliberately mirrors the traffic cone's cfg (`UsdFileCfg` + kinematic rigid body, no explicit
+    `collision_props` because the APIs live in the asset). `make_uninstanceable` matters: the two
+    walls in an env share the same asset, and an instanced collider is one shared shape — which is
+    precisely the kind of sharing that already bit this task once (`A prim already exists at path:
+    /World/envs/env_0/cylinder`, from a spawn object assigned to two scene entries).
+    """
+    import copy
+
+    import isaaclab.sim as sim_utils
+
+    template = sim_utils.UsdFileCfg(
+        usd_path=usd_path,
+        # Exactly how the cone asks for it: a kinematic rigid body, no explicit collision_props,
+        # because the collider APIs are inside the asset. Copying the cone's proven shape is the
+        # point — this task has already been fooled once by a spawner that asked for collision
+        # (CuboidCfg's collision_enabled=True) and quietly delivered none.
+        rigid_props=sim_utils.UsdPhysicsRigidBodyCfg(kinematic_enabled=True),
+        make_uninstanceable=True,
+    )
+    return copy.deepcopy(template)
+
+
 def corridor_progress(env) -> torch.Tensor:
     """Metres travelled down the lane, normalised.
 
@@ -361,12 +465,18 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         st = {
             "reached": torch.zeros(env.num_envs, dtype=torch.bool, device=env.device),
             "crashed": torch.zeros(env.num_envs, dtype=torch.bool, device=env.device),
+            # Left the lane. `lane_exit` is documented as the assertion that the walls are real, and
+            # for weeks that assertion was unfalsifiable from the log: the run's termination breakdown
+            # only appeared in TensorBoard, which the eval does not write. Counting it here is what
+            # makes "the walls are decoration" a number you can read out of a 3-minute eval.
+            "exited": torch.zeros(env.num_envs, dtype=torch.bool, device=env.device),
             "steps": torch.zeros(env.num_envs, device=env.device),
             "max_x": torch.full((env.num_envs,), -LANE_LENGTH, device=env.device),
             "prev_len": torch.zeros(env.num_envs, device=env.device),
             "episodes": 0,
             "arrived": 0,
             "crashes": 0,
+            "exits": 0,
             "times": [],
             "arrival_times": [],
             "distances": [],
@@ -377,6 +487,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
     x = env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]
     st["reached"] |= x >= FINISH[0] - finish_tolerance
     st["crashed"] |= mdp.obstacle_collision(env)
+    st["exited"] |= lane_exit(env)
     st["max_x"] = torch.maximum(st.get("max_x", torch.zeros_like(x)), x)
     st["steps"] += 1.0
     st["step"] += 1
@@ -394,6 +505,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         st["episodes"] += int(len(rows))
         st["arrived"] += int(st["reached"][rows].sum())
         st["crashes"] += int(st["crashed"][rows].sum())
+        st["exits"] += int(st["exited"][rows].sum())
         st["times"] += [v for v in (st["steps"][rows] * env.step_dt).tolist()]
         # Split out the episodes that actually arrived. Median over ALL episodes answers "how long
         # until something ended", which is dominated by the clock cap and says nothing about whether
@@ -404,6 +516,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         st["max_x"][rows] = -LANE_LENGTH
         st["reached"][rows] = False
         st["crashed"][rows] = False
+        st["exited"][rows] = False
         st["steps"][rows] = 0.0
 
     if st["step"] % print_every == 0 and st["episodes"]:
@@ -422,6 +535,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         line = (
             f"[corridor] episodes={st['episodes']}  arrived={100.0 * st['arrived'] / st['episodes']:.1f}%  "
             f"crashed={100.0 * st['crashes'] / st['episodes']:.1f}%  "
+            f"lane_exit={100.0 * st['exits'] / st['episodes']:.1f}%  "
             f"median_finish_or_death={median:.1f}s  p95={pct(times, 0.95):.1f}s  "
             f"median_x={median_x:.2f}m  best_x={best_x:.2f}m  step={st['step']}"
         )
@@ -491,12 +605,22 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         scene_fields = {f.name: getattr(self.scene, f.name) for f in dataclasses.fields(self.scene)}
         self.scene = CorridorSceneCfg(**scene_fields)
 
-        # 1. The lane. Same two cuboids upstream spawns, re-sized and re-placed; their long axis
-        #    becomes X and they run the full 5.0 m. Heights come from corridor.py so the designer
-        #    and the simulator draw the same wall.
+        # 1. The lane. Two boxes that actually collide: the wall geometry upstream reuses (a resized
+        #    CuboidCfg inherited from `tall_box`) carries no collider in this image at all, which is
+        #    what let the duck walk out of the lane in 59% of episodes. Sizes come from corridor.py so
+        #    the designer and the simulator draw — and now block — the same wall.
+        wall_usd = _lane_wall_usd((LANE_LENGTH + 0.12, 0.12, corridor.WALL_HEIGHT))
         for name, sign in (("wall_left", -1.0), ("wall_right", 1.0)):
             wall = getattr(self.scene, name)
-            wall.spawn.size = (LANE_LENGTH + 0.12, 0.12, corridor.WALL_HEIGHT)
+            wall.spawn = _wall_spawn_cfg(wall_usd)
+            # The asset's own prim is the collider, the rigid body and the articulation root, and it
+            # lands as a CHILD of the path the scene declared (UsdFileCfg imports under the prim). The
+            # Newton rigid-object view looks for an articulation AT the declared path, so declare the
+            # child. Everything that finds the walls by prefix (ToF ray targets, the contact sensor's
+            # `wall_left(/.*)?` expressions) still matches, and the scene key stays `wall_left`.
+            # Declared at the wrapper (like the cone's `{ENV_REGEX_NS}/Obstacle`), because that is the
+            # prim Isaac Lab turns into a rigid body now that the asset has a wrapper of its own.
+            wall.prim_path = f"{{ENV_REGEX_NS}}/{name}"
             wall.init_state.pos = (0.0, sign * WALL_Y, corridor.WALL_HEIGHT / 2.0)
             self.obstacle_footprints[name] = navigation.ObstacleFootprintCfg(
                 size=(LANE_LENGTH + 0.12, 0.12)
