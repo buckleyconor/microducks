@@ -51,6 +51,7 @@ import omni.kit.app  # noqa: E402
 import copy  # noqa: E402
 import omni.ui as ui  # noqa: E402
 from isaaclab.app.sim_launcher import validate_launch  # noqa: E402
+from isaaclab.assets import RigidObjectCfg  # noqa: E402
 from isaaclab.envs import ManagerBasedRLEnv  # noqa: E402
 from pxr import Gf, UsdGeom  # noqa: E402
 
@@ -98,7 +99,7 @@ class EditorEnvCfg(MicroDuckCorridorEnvCfg):
                 cfg = base.replace(
                     prim_path=f"{{ENV_REGEX_NS}}/{name}",
                     spawn=copy.deepcopy(src.spawn),
-                    init_state=type(base.init_state)(pos=(PARK_X, 0.0, 0.0)),
+                    init_state=RigidObjectCfg.InitialStateCfg(pos=(PARK_X, 0.0, 0.0)),
                 )
                 setattr(self.scene, name, cfg)
         # The duck is not part of authoring; get it out of the way rather than through the view.
@@ -117,6 +118,7 @@ class CourseEditor:
         self.pose = {slot: (TEMPLATE[slot][1], TEMPLATE[slot][2], 0.0) for slot in PROP_SLOTS}
         self.selected = {slot: slot for slot in PROP_SLOTS}
         self.status = "drag props with the translate gizmo, then Validate"
+        self.prop_labels = {}
         for slot in PROP_SLOTS:
             self._show(slot, self.active[slot])
         self._build_ui()
@@ -191,33 +193,41 @@ class CourseEditor:
 
     # -- ui ------------------------------------------------------------------
     def _build_ui(self):
-        with ui.Window("MicroDuck course editor", width=460, height=520):
+        """Buttons only, on purpose.
+
+        omni.ui 3.3.10 in this image exports `Window/Label/Button/Stack` and a `ComboBox` widget
+        whose constructor the type stubs describe as `(*args, **kwargs)`, and it has no TextField
+        class at all. The old draft of this panel called `ui.combo_box(...)` with `ui.StringItem`
+        items -- an API from an earlier omni.ui that does not exist here, discovered by reading
+        `_ui.pyi` rather than by spending a Kit session finding out. So: cycle props with a button,
+        take the save path from --save-to, and let a Label carry the verdict.
+        """
+        with ui.Window("MicroDuck course editor", width=520, height=560):
             with ui.VStack():
-                ui.Label("Move props in the viewport. Pick a prop per slot. Validate before Save.",
+                ui.Label("Drag props with the translate gizmo, then Read moved, Validate, Save.",
                          word_wrap=True)
                 for slot in PROP_SLOTS:
                     with ui.HStack():
                         ui.Label(slot, width=90)
-                        ui.combo_box(
-                            [ui.StringItem(prop) for prop in PROPS],
-                            text="prop",
-                            on_value_changed_fn=lambda prop, slot=slot: self._choose(slot, prop),
-                        )
+                        self.prop_labels[slot] = ui.Label(self.active[slot], width=130)
+                        ui.Button("next prop", clicked_fn=lambda slot=slot: self._cycle(slot))
                 ui.Button("Read moved props", clicked_fn=self._read_moved)
                 ui.Button("Validate", clicked_fn=self.validate)
                 ui.Button("Save course", clicked_fn=self.save)
+                ui.Label(f"saves to {args.save_to}", word_wrap=True)
                 self.status_label = ui.Label(self.status, word_wrap=True)
 
-    def _choose(self, slot, item):
-        prop = str(item).strip("'\"")
-        if prop in PROPS:
-            self._read_moved()
-            self._show(slot, prop)
-            self._refresh()
+    def _cycle(self, slot):
+        """Next prop in the validated set for this slot, keeping the position it was left at."""
+        self._read_moved()
+        self._show(slot, PROPS[(PROPS.index(self.active[slot]) + 1) % len(PROPS)])
+        self._refresh()
 
     def _refresh(self):
         try:
             self.status_label.text = self.status
+            for slot, label in self.prop_labels.items():
+                label.text = self.active[slot]
         except Exception:
             pass
 

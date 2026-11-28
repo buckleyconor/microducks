@@ -42,11 +42,17 @@ first prop sits within a stride of its nose -- measured, not guessed: with props
 x=-1.7 the lane policy spent its episodes at median_x -0.4 m and never arrived."""
 
 # --- the duck ---------------------------------------------------------------
-# Body width comes from the shipped asset's visual bounds (0.14 m). The collision mesh does not
-# answer an offline bbox query, so leg splay is unmeasured: this constant is 0.14 m of body plus a
-# working margin, NOT a measurement. Confirm against the live physics scene (aabbox of the robot's
-# collision primitives) before shipping, and raise it if the legs are wider than the shell.
-DUCK_WIDTH = 0.14
+# Measured with scripts/duck-width.py against microduck_allcollisions_backlash.usd: the eight
+# collision primitives (seven spheres + one mesh) span X 0.128 x Y 0.111 x Z 0.246 m in the default
+# pose, and the duck spawns unscaled, so those are metres as simulated. The visual shell is 0.14 m
+# wide, i.e. wider than what can actually be touched -- which is why the body width below keeps the
+# conservative 0.14 rather than the collision 0.111. What is NOT measured is leg splay: this is a
+# static pose, and a duck mid-stride may be wider than a duck standing. So 0.30 remains
+# "collision envelope plus room for stride and control wobble", now with the envelope part known.
+# (The earlier note here claimed the collision geometry answered no bbox query. It does; the API
+# names just differ between the two pxr builds in this image -- GetTypeName, TransformAffine -- and
+# both failures looked like missing geometry.)
+DUCK_WIDTH = 0.14              # m, visual shell; collision envelope measures 0.111 m
 DUCK_CLEARANCE = 0.30              # m, narrowest gap the duck may be asked to thread
 
 # --- placement grid used by the validator -----------------------------------

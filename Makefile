@@ -120,3 +120,9 @@ lint:
 	 python3 -m py_compile tasks/microduck_gym/*.py || { echo "SYNTAX: tasks/"; rc=1; }; \
 	 (cd tasks && python3 -m microduck_gym.corridor selftest >/dev/null) || { echo "corridor validator selftest FAILED"; rc=1; }; \
 	 [ $$rc -eq 0 ] && echo "lint: scripts + manifests + corridor validator OK" || exit $$rc
+
+duck-width: ## measure the duck's collision envelope from the staged asset (CPU, no GPU)
+	@timeout 60 microk8s kubectl -n microduck-gym exec -i deploy/station -- bash -lc \
+	  'cat > /tmp/duck-width.py && /opt/isaaclab-venv/bin/python /tmp/duck-width.py \
+	   /data/lab/asset-mirror/Isaac/IsaacLab/Robots/PollenRobotics/MicroDuck/microduck_allcollisions_backlash.usd' \
+	  < scripts/duck-width.py 2>&1 | grep -v "^Defaulted"

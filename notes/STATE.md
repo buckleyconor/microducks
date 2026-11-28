@@ -210,3 +210,16 @@ a stride of its nose. Warm-started run from model_2347, 2,048 envs x 600 iters, 
 `scripts/gui-course.py` drafted (Kit-first editor: 24-variant stage, combo per slot,
 Validate/Save through corridor.validate). Compiles, NOT yet exercised -- the omni.ui combo/transform
 API calls are the parts most likely to be wrong.
+
+## T+290 While the 600-iter run trains: two unknowns closed on CPU
+* `scripts/duck-width.py` / `make duck-width` measures the duck from the staged asset: 7 spheres +
+  1 mesh, envelope 0.128 (X) x 0.111 (Y) x 0.246 (Z) m, spawned unscaled. The collision envelope is
+  *narrower* than the 0.14 m visual shell, so DUCK_WIDTH stays conservative on purpose; what remains
+  unmeasured is leg splay mid-stride (this is a static pose), so DUCK_CLEARANCE 0.30 is now
+  "measured envelope + stride/wobble room" instead of "0.14 plus a guess". The old claim that the
+  collision geometry answered no bbox query was wrong: it answers fine, the two pxr builds in this
+  image just disagree on API names (`GetTypeName`, `TransformAffine`).
+* `scripts/gui-course.py` de-risked by reading `omni.ui-3.3.10/omni/ui/_ui.pyi` instead of guessing:
+  there is no `ui.combo_box` factory and no TextField class in this build, so the editor panel is
+  now Buttons + Labels (cycle prop per slot; save path from --save-to). Still unexercised -- but the
+  calls it makes now exist.
