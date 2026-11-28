@@ -253,10 +253,12 @@ def arrival_monitor(env, print_every: int = 500, finish_tolerance: float = 0.1) 
             "reached": torch.zeros(env.num_envs, dtype=torch.bool, device=env.device),
             "crashed": torch.zeros(env.num_envs, dtype=torch.bool, device=env.device),
             "steps": torch.zeros(env.num_envs, device=env.device),
+            "max_x": torch.full((env.num_envs,), -LANE_LENGTH, device=env.device),
             "episodes": 0,
             "arrived": 0,
             "crashes": 0,
             "times": [],
+            "distances": [],
             "step": 0,
         }
         env._corridor_stats = st
@@ -264,6 +266,7 @@ def arrival_monitor(env, print_every: int = 500, finish_tolerance: float = 0.1) 
     x = env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]
     st["reached"] |= x >= FINISH[0] - finish_tolerance
     st["crashed"] |= mdp.obstacle_collision(env)
+    st["max_x"] = torch.maximum(st.get("max_x", torch.zeros_like(x)), x)
     st["steps"] += 1.0
     st["step"] += 1
 
@@ -278,6 +281,8 @@ def arrival_monitor(env, print_every: int = 500, finish_tolerance: float = 0.1) 
         st["arrived"] += int(st["reached"][rows].sum())
         st["crashes"] += int(st["crashed"][rows].sum())
         st["times"] += [v for v in (st["steps"][rows] * env.step_dt).tolist()]
+        st["distances"] += st["max_x"][rows].tolist()
+        st["max_x"][rows] = -LANE_LENGTH
         st["reached"][rows] = False
         st["crashed"][rows] = False
         st["steps"][rows] = 0.0
@@ -285,10 +290,17 @@ def arrival_monitor(env, print_every: int = 500, finish_tolerance: float = 0.1) 
     if st["step"] % print_every == 0 and st["episodes"]:
         times = sorted(st["times"])
         median = times[len(times) // 2]
+        # How far down the lane episodes actually get. This is the diagnostic that says *where* the
+        # policy fails: dying at 1.0 m is a steering problem, reaching 2.3 m and not finishing is a
+        # tolerance/arrival problem, and those need completely different fixes.
+        distance = sorted(st["distances"])
+        median_x = distance[len(distance) // 2]
+        best_x = distance[-1]
         print(
             f"[corridor] episodes={st['episodes']}  arrived={100.0 * st['arrived'] / st['episodes']:.1f}%  "
             f"crashed={100.0 * st['crashes'] / st['episodes']:.1f}%  "
-            f"median_finish_or_death={median:.1f}s  step={st['step']}"
+            f"median_finish_or_death={median:.1f}s  "
+            f"median_x={median_x:.2f}m  best_x={best_x:.2f}m  step={st['step']}"
         )
     return torch.zeros(env.num_envs, device=env.device)
 
@@ -449,10 +461,33 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         #    parked outside the lane still belong to an env and envs must not share geometry.
         self.scene.env_spacing = 14.0
 
+        # 8. Contact buffers. Upstream sizes nconmax for eight small objects in an open field; a 5 m
+        #    wall alongside every env generates many more pairs. The last 600-iteration lane run
+        #    logged 57,600 "exceeded MJWarp limit" warnings -- 425,553 contacts against a 409,600 cap,
+        #    i.e. 200 per env -- and the open-field pre-train logged zero. Dropped contacts are dropped
+        #    physics, and both the collision termination and the wall penalty read them, so every
+        #    conclusion about the lane being "too punishing" from that run is unverified until this is
+        #    clean. corridor-eval.sh fails if a single warning appears.
+        self.sim.physics.solver_cfg.nconmax = 400
+        self.sim.physics.solver_cfg.njmax = 2048
+
     def play_mode(self):
-        """One fixed course, so what you watch is what the leaderboard scored."""
+        """One fixed course, so what you watch is what the leaderboard scored.
+
+        Upstream's play_mode re-tunes `obstacle_field` with layout parameters (`layout`,
+        `layout_weights`) that belong to the reset term this task replaced, and the term manager
+        validates parameters by name -- so calling it unchanged kills every `play` run with
+        "expects mandatory parameters: [] and optional parameters: [num_props, clearance, fixed,
+        seed], but received: [..., layout, layout_weights]". Training never hit it because
+        play_mode is only invoked by the play CLI. The rest of what it does -- camera framing, goal
+        debug visuals, no yaw jitter -- is worth keeping, so the foreign keys are dropped rather
+        than the whole call skipped.
+        """
         super().play_mode()
-        self.events.obstacle_field.params.update(fixed=True, num_props=(4, 4))
+        params = self.events.obstacle_field.params
+        params.pop("layout", None)
+        params.pop("layout_weights", None)
+        params.update(fixed=True, num_props=(4, 4))
 
 
 def register():

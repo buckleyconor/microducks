@@ -29,11 +29,11 @@ if [ -z "$CKPT" ]; then
   exit 2
 fi
 
-K=microk8s kubectl
+K() { microk8s kubectl "$@"; }   # NOT `K=microk8s kubectl` -- that runs kubectl with K in its env
 LOG=/data/lab/logs/corridor-eval.log
 
 if [ "$CKPT" = "auto" ]; then
-  CKPT=$($K -n "$NS" exec deploy/station -- bash -lc \
+  CKPT=$(K -n "$NS" exec deploy/station -- bash -lc \
     'ls -1t /workspace/isaaclab/logs/rsl_rl/*/*/model_*.pt | head -1' 2>/dev/null | tail -1 | tr -d '\r')
   echo "== auto checkpoint: ${CKPT:-none found}"
   [ -n "$CKPT" ] || { echo "no checkpoints found"; exit 2; }
@@ -45,7 +45,7 @@ echo "   envs=$ENVS  seconds=$SECONDS_RUN  seed=$SEED  (fixed course, play not t
 # NB: no positional arguments through `bash -lc` here -- with `bash -lc 'cmd' x`, x becomes $0, not
 # $1, and an interpolated-empty checkpoint is a confusing way to spend a debug session. The path is a
 # local path we control, so interpolating it is fine.
-$K -n "$NS" exec deploy/station -- bash -lc "
+K -n "$NS" exec deploy/station -- bash -lc "
   cd /workspace/isaaclab
   export PYTHONPATH=/data/lab-tasks CORRIDOR_FIXED=1 CORRIDOR_SEED=$SEED
   timeout $((SECONDS_RUN + 150)) uv run --project /workspace/isaaclab --no-sync isaaclab play \\
@@ -56,13 +56,24 @@ $K -n "$NS" exec deploy/station -- bash -lc "
 
 echo
 echo "== result"
-LAST=$($K -n "$NS" exec deploy/station -- bash -lc "grep -a '\[corridor\]' $LOG | tail -1" 2>/dev/null | tail -1)
+LAST=$(K -n "$NS" exec deploy/station -- bash -lc "grep -a '\[corridor\]' $LOG | tail -1" 2>/dev/null | tail -1)
 if [ -n "$LAST" ]; then
   echo "  $LAST"
 else
   echo "  no [corridor] lines -- either no episode closed in ${SECONDS_RUN}s or the run died. Tail:"
-  $K -n "$NS" exec deploy/station -- bash -lc "tail -6 $LOG" 2>/dev/null | sed 's/^/    /'
+  K -n "$NS" exec deploy/station -- bash -lc "tail -6 $LOG" 2>/dev/null | sed 's/^/    /'
   exit 1
+fi
+
+# Physics integrity first: a dropped MJWarp contact is a dropped collision, and both the wall penalty
+# and the collision termination read contacts. A scored run with any of these warnings is not a score.
+WARN=$(K -n "$NS" exec deploy/station -- bash -lc "grep -ac 'exceeded MJWarp limit' $LOG" 2>/dev/null | tail -1)
+if [ "${WARN:-0}" = "0" ]; then
+  echo "  [PASS] no dropped Newton contacts (nconmax is adequate for this scene)"
+else
+  echo "  [FAIL] $WARN dropped-contact warnings -- the sim discarded collisions. Raise"
+  echo "         sim.physics.solver_cfg.nconmax in corridor_env.py and re-score; numbers below"
+  echo "         describe a different physics scene than the one being shipped."
 fi
 
 # An arrival rate is only meaningful against something. Median time separates "finished" from
