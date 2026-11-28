@@ -21,8 +21,10 @@ The parts that are load-bearing and easy to break:
 from __future__ import annotations
 
 import dataclasses
+import json
 import math
 import os
+import pathlib
 import random
 
 import torch
@@ -110,6 +112,59 @@ def _draw_course(rng: random.Random, num_props: int, clearance: float):
 POOL_SIZE = 256
 """Pre-validated courses kept per env-pool. See `reset_corridor_field` for why this exists."""
 
+COURSE_FILE_VERSION = 1
+
+
+def _pool_from_course_file(path: str, device):
+    """Load one participant course written by the GUI editor and validate it.
+
+    Format (slot-keyed, not prop-keyed, because the six meshes are baked into the scene:
+    `reset_corridor_field` moves prims, it cannot swap which asset a slot spawns -- so a course
+    file chooses *where* the six props stand, never *which* props exist):
+
+        {"version": 1, "slots": {"obstacle": {"prop": "cardboard_box", "x": 0.4,
+         "y": -0.2, "yaw_deg": 90.0}, ..., "thin_post": null}}
+
+    A null slot is parked off-lane. The same `corridor.validate` the editor calls runs here, so a
+    course that passed in the viewport cannot silently fail here, and vice versa (D11: one
+    implementation, no second opinion).
+    """
+    spec = json.loads(pathlib.Path(path).read_text())
+    version = spec.get("version")
+    if version != COURSE_FILE_VERSION:
+        raise ValueError(f"{path}: course version {version!r}, this build reads {COURSE_FILE_VERSION}")
+    slots = spec.get("slots", {})
+    unknown = sorted(set(slots) - set(PROP_SLOTS))
+    if unknown:
+        raise ValueError(f"{path}: unknown slot(s) {unknown}; known slots are {list(PROP_SLOTS)}")
+
+    row, placements = [], []
+    for name in PROP_SLOTS:
+        entry = slots.get(name)
+        if entry is None:
+            row.append([PARK_X, 0.0, 0.0])
+            continue
+        want = SLOT_ASSET_FOOTPRINT[name][0]
+        if entry.get("prop") not in (None, want):
+            raise ValueError(
+                f"{path}: slot {name} spawns {want}, the course asks for {entry['prop']!r}. "
+                "Prop identity is fixed by the scene; move props, do not swap them."
+            )
+        placement = {
+            "prop": want,
+            "x": float(entry["x"]),
+            "y": float(entry["y"]),
+            "yaw_deg": float(entry.get("yaw_deg", 0.0)),
+        }
+        row.append([placement["x"], placement["y"], math.radians(placement["yaw_deg"])])
+        placements.append(placement)
+
+    verdict = corridor.validate(placements, corridor.DUCK_CLEARANCE)
+    if not verdict["ok"]:
+        raise ValueError(f"{path}: course refused -- " + "; ".join(verdict["problems"]))
+    print(f"[corridor] loaded course {path} ({len(placements)} props, validated)", flush=True)
+    return torch.tensor([row], device=device, dtype=torch.float32)      # [1, 6, 3]
+
 
 def _build_course_pool(env, num_props: tuple[int, int], clearance: float, seed: int):
     """Draw POOL_SIZE courses once, as a [P, name, 3] tensor on the GPU.
@@ -139,6 +194,7 @@ def reset_corridor_field(
     clearance: float = corridor.DUCK_CLEARANCE,
     fixed: bool = False,
     seed: int = 0,
+    course_file: str | None = None,
 ):
     """Re-roll the lane on every reset, or replay one fixed course.
 
@@ -162,14 +218,21 @@ def reset_corridor_field(
             (env.num_envs,), 0, device=device, dtype=torch.long
         )
 
-    key = (num_props, clearance, fixed, seed)
+    key = (num_props, clearance, fixed, seed, course_file)
     if getattr(env, "_corridor_pool_key", None) != key:
-        env._corridor_pool = _build_course_pool(env, num_props, clearance, seed)
+        if course_file:
+            env._corridor_pool = _pool_from_course_file(course_file, env.device)
+        else:
+            env._corridor_pool = _build_course_pool(env, num_props, clearance, seed)
         env._corridor_pool_key = key
     pool = env._corridor_pool
 
-    # Which course each env gets: a pure function of its index when scoring, uniform when training.
-    picked = (ids % POOL_SIZE) if fixed else torch.randint(POOL_SIZE, (len(ids),), device=device)
+    # Which course each env gets: the one course when a file is given, otherwise a pure function of
+    # the env index when scoring and uniform noise when training.
+    if course_file:
+        picked = torch.zeros(len(ids), device=device, dtype=torch.long)
+    else:
+        picked = (ids % POOL_SIZE) if fixed else torch.randint(POOL_SIZE, (len(ids),), device=device)
 
     poses = {name: torch.zeros(len(ids), 3, device=device) for name in OBSTACLE_CELLS}
     for slot_index, name in enumerate(PROP_SLOTS):
@@ -395,6 +458,9 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
                 # is not `presets=`, and a scored run must be able to replay one exact course.
                 "fixed": os.environ.get("CORRIDOR_FIXED", "0") == "1",
                 "seed": int(os.environ.get("CORRIDOR_SEED", "0")),
+                # A course authored in the GUI overrides the sampler entirely; see
+                # `_pool_from_course_file` for the format and why it is slot-keyed.
+                "course_file": os.environ.get("CORRIDOR_COURSE_FILE") or None,
             },
         )
 

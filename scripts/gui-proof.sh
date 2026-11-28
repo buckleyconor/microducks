@@ -22,9 +22,8 @@ set -uo pipefail
 
 NS="${NS:-microduck-gym}"
 K="microk8s kubectl -n $NS"
-TASK="${TASK:-IsaacContrib-Velocity-Rough-MicroDuck}"
-PRESET="${PRESET:-backlash}"
-NUM_ENVS="${NUM_ENVS:-4}"
+TASK="${TASK:-IsaacContrib-Corridor-MicroDuck}"
+NUM_ENVS="${NUM_ENVS:-2}"
 RUNSECONDS="${RUNSECONDS:-600}"
 ALIVE_SECONDS="${ALIVE_SECONDS:-180}"       # must still be running at this mark to count
 INTERVAL="${INTERVAL:-5}"
@@ -62,13 +61,19 @@ PY' 2>&1 | grep -v "^Defaulted"
 
 echo
 echo "=== launching kit viewport run inside the station (${NUM_ENVS} envs, ${RUNSECONDS}s cap) ==="
+echo "    via scripts/gui-play.py: Kit must start before the task imports pxr (see that file)."
+echo "    'isaaclab play --viz kit' cannot work on this image -- it parses the env cfg first."
 windows > "$OUT/windows-before.txt"
 snap "$OUT/frames/0000-baseline.png"
 
+$K exec -i deploy/station -- bash -lc 'cat > /tmp/gui-play.py' < "$(dirname "$0")/gui-play.py" 2>/dev/null
 $K exec deploy/station -- bash -lc "
-  cd /workspace/isaaclab && timeout ${RUNSECONDS} uv run --project /workspace/isaaclab --no-sync \
-    isaaclab play --task '$TASK' --rl_library rsl_rl --checkpoint pretrained \
-    --num_envs $NUM_ENVS --viz kit 'presets=${PRESET}'
+  cd /workspace/isaaclab &&
+  CKPT=\$(find /workspace/isaaclab/logs/rsl_rl -name 'model_*.pt' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-) &&
+  PYTHONPATH=/data/lab-tasks CORRIDOR_FIXED=1 CORRIDOR_SEED=7 timeout ${RUNSECONDS} \\
+  uv run --project /workspace/isaaclab --no-sync isaaclab -p /tmp/gui-play.py \\
+    --task '$TASK' \${CKPT:+--checkpoint \$CKPT} --num_envs $NUM_ENVS \\
+    --seconds $RUNSECONDS --viz kit
   echo \"exit=\$?\"" > "$OUT/gui-run.log" 2>&1 &
 RUNPID=$!
 START=$(date +%s)
@@ -140,16 +145,16 @@ echo "=================== VERDICT ==================="
 DIFF_OK=0
 python3 -c "import sys; sys.exit(0 if float('${BEST_DIFF:-0}') >= 2.0 else 1)" && DIFF_OK=1
 if [ -n "$NEW_WINDOWS" ] && [ "$DIFF_OK" = 1 ] && [ "$ALIVE" = 1 ]; then
-  echo "  GUI=ok     the Isaac Sim viewport opens on this box's local X."
-  echo "             D5 option A is technically possible; the open question is now R2"
-  echo "             (what it costs the 4,096-env training run), not whether it starts."
+  echo "  GUI=ok     the Isaac Sim viewport opens and renders on this box's local X."
+  echo "             Course authoring happens in this window (D5 as revised); the web designer"
+  echo "             is dropped. Production still needs the WebRTC path proven."
   exit 0
 elif [ "$ALIVE" = 1 ]; then
   echo "  GUI=partial  the app survived ${ALIVE_SECONDS}s but no new window with changing"
-  echo "               pixels was captured. Look at $OUT/frames/ before believing D5 option A."
+  echo "               pixels was captured. Look at $OUT/frames/ before believing the GUI path."
   exit 1
 else
   echo "  GUI=no       the viewport did not survive ${ALIVE_SECONDS}s on local X."
-  echo "               Plan option B (web course designer) for the prototype, keep WebRTC for prod."
+  echo "               Nothing in the event flow can depend on a native window; reconsider R2."
   exit 1
 fi

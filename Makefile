@@ -100,6 +100,12 @@ corridor-eval: ## score a checkpoint on one fixed lane: arrivals, crashes, media
 corridor-task: ## corridor task check: validator, pod bytes, registration, progress sanity (no GPU)
 	@./scripts/corridor-check.sh
 
+gui-play: ## watch a policy run the lane in the Isaac Sim viewport, local X (CKPT=auto COURSE=path)
+	@CKPT="$${CKPT:-}" COURSE="$${COURSE:-}" NUM_ENVS=$${ENVS:-2} RUNSECONDS=$${SECS:-240} ./scripts/gui-play.sh
+
+gui-proof: ## GUI evidence on this box: window maps, pixels change, still alive at 180s
+	@./scripts/gui-proof.sh
+
 corridor-train: ## train the corridor policy (PROFILE=station-gui ITERS=100 FIXED=0)
 	@PROFILE=$${PROFILE:-station-gui} ITERS=$${ITERS:-100} FIXED=$${FIXED:-0} bash -c \
 	  'CORRIDOR_FIXED=$$FIXED ./scripts/corridor-train.sh "$$PROFILE" "$$ITERS"'
