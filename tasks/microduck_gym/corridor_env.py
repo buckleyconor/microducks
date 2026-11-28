@@ -531,9 +531,17 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         self.commands.base_velocity = CorridorNavigationCommandCfg(**fields)
 
         # 4. Finish at the far line. 5.0 m at the walker's ~0.2 m/s is ~25 s, so upstream's 20 s
-        #    episode could not be finished by a correct policy. That is the difference between a
-        #    slow duck and an impossible one.
-        self.episode_length_s = 30.0
+        #    episode could not be finished by a correct policy. At T+290 the 30 s cap was still the
+        #    binding constraint: mean episode length ~600 steps = 30 s, with no terminations and no
+        #    arrivals -- a duck that walks correctly and simply runs out of clock. 45 s is ~1.8x the
+        #    theoretical minimum, which is the slack a staggered layout needs (a slalom is more than
+        #    5.0 m of path) plus time to get moving. Arrival still ends the episode early, so the cap
+        #    only penalises dawdling and the leaderboard's median time still means something.
+        #    CORRIDOR_EPISODE_S is here because the right number is a measurement, not a taste: check
+        #    it against the 95th-percentile finish time on the scored course (corridor-eval reports
+        #    the median). If that ever needs more than ~40 s, raise the commanded speed instead of
+        #    the clock -- a 60-second duck is a bored audience.
+        self.episode_length_s = float(os.environ.get("CORRIDOR_EPISODE_S", "45.0"))
 
         # 5. Reward: metres along the lane, arrival, and the cost of touching anything.
         self.rewards.progress = RewTerm(func=corridor_progress, weight=5.0)
