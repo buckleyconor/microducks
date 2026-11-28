@@ -169,3 +169,13 @@ colours, 0.00% motion in the sampled centre) — needs the live eye of someone a
 screen plus a `--viz kit` render-mode check before this is called a pass.
 Also recorded: `isaaclab play` in this image always pre-imports pxr, so the *play CLI*
 cannot show a GUI here; gui-play.py is the supported path forward.
+
+## T+270 GUI GO (was: frozen, empty stage)
+gui-play.py showed Kit's window but an empty stage and a click-deaf UI. Cause: the
+play CLI's `--viz kit` handling had been bypassed, so cfg.sim.visualizer_cfgs was empty
+-> SimulationContext.is_rendering False -> env.step() called
+`sim.render(skip_app_pumping=True)` forever: Kit's app loop never pumped, nothing drew.
+Fix: call `isaaclab.app.sim_launcher.validate_launch(cfg, args)` between parse_env_cfg
+and ManagerBasedRLEnv(cfg) — it is the shared "apply launcher selection to the cfg" step.
+Result on the station image: scene visible in the viewport, UI responds to clicks,
+7,400+ steps, 0 pxr errors. GUI is GO for the prototype (local X; WebRTC still prod-only).

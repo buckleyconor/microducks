@@ -60,9 +60,26 @@ from pxr import Usd  # noqa: E402
 print(f"[gui-play] POST_KIT_PXR {Usd.GetVersion()}", flush=True)
 
 cfg = parse_env_cfg(args.task, device="cuda", num_envs=args.num_envs)
+# The play CLI normally does this step; skipping it leaves the cfg with no visualizer
+# backend, so sim.is_rendering is False, Kit's app loop is never pumped (frozen window,
+# empty stage) even though --viz kit was asked for on the command line.
+from isaaclab.app.sim_launcher import validate_launch  # noqa: E402
+
+validate_launch(cfg, args)
+viz = getattr(getattr(cfg, "sim", None), "visualizer_cfgs", None) or []
+print(
+    "[gui-play] VISUALIZERS "
+    + ", ".join(f"{type(v).__name__}(headless={getattr(v, 'headless', '?')})" for v in viz) or "none",
+    flush=True,
+)
 env = ManagerBasedRLEnv(cfg)
 unwrapped = env
-print(f"[gui-play] ENV_BUILT {type(unwrapped).__name__} num_envs={unwrapped.num_envs}", flush=True)
+print(
+    f"[gui-play] ENV_BUILT {type(unwrapped).__name__} num_envs={unwrapped.num_envs} "
+    f"is_rendering={env.sim.is_rendering} has_gui={env.sim.has_gui} "
+    f"render_enabled={env.render_enabled}",
+    flush=True,
+)
 
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper  # noqa: E402
 from rsl_rl.runners import OnPolicyRunner  # noqa: E402
