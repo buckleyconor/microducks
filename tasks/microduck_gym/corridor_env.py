@@ -368,6 +368,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             "arrived": 0,
             "crashes": 0,
             "times": [],
+            "arrival_times": [],
             "distances": [],
             "step": 0,
         }
@@ -394,6 +395,11 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         st["arrived"] += int(st["reached"][rows].sum())
         st["crashes"] += int(st["crashed"][rows].sum())
         st["times"] += [v for v in (st["steps"][rows] * env.step_dt).tolist()]
+        # Split out the episodes that actually arrived. Median over ALL episodes answers "how long
+        # until something ended", which is dominated by the clock cap and says nothing about whether
+        # the clock is long enough -- that question belongs to the arrivals only.
+        arrived_rows = st["reached"][rows].tolist()
+        st["arrival_times"] += [t for t, hit in zip(st["times"][-len(rows):], arrived_rows) if hit]
         st["distances"] += st["max_x"][rows].tolist()
         st["max_x"][rows] = -LANE_LENGTH
         st["reached"][rows] = False
@@ -401,6 +407,10 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         st["steps"][rows] = 0.0
 
     if st["step"] % print_every == 0 and st["episodes"]:
+        def pct(values, q):
+            ordered = sorted(values)
+            return ordered[min(len(ordered) - 1, int(q * len(ordered)))]
+
         times = sorted(st["times"])
         median = times[len(times) // 2]
         # How far down the lane episodes actually get. This is the diagnostic that says *where* the
@@ -409,12 +419,21 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         distance = sorted(st["distances"])
         median_x = distance[len(distance) // 2]
         best_x = distance[-1]
-        print(
+        line = (
             f"[corridor] episodes={st['episodes']}  arrived={100.0 * st['arrived'] / st['episodes']:.1f}%  "
             f"crashed={100.0 * st['crashes'] / st['episodes']:.1f}%  "
-            f"median_finish_or_death={median:.1f}s  "
+            f"median_finish_or_death={median:.1f}s  p95={pct(times, 0.95):.1f}s  "
             f"median_x={median_x:.2f}m  best_x={best_x:.2f}m  step={st['step']}"
         )
+        if st["arrival_times"]:
+            # The episode-length decision is made from these two numbers and nothing else: if p95
+            # arrival is near episode_length_s, the clock is clipping finished runs and the arrival
+            # rate is a lie about the policy rather than a measurement of it.
+            line += (
+                f"  arrivals: n={len(st['arrival_times'])} "
+                f"median={pct(st['arrival_times'], 0.5):.1f}s p95={pct(st['arrival_times'], 0.95):.1f}s"
+            )
+        print(line)
     return torch.zeros(env.num_envs, device=env.device)
 
 

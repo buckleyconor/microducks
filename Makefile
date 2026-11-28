@@ -112,6 +112,9 @@ gui-course: ## open the course editor in the viewport (OPEN=course.json SAVE=…
 task-sync: ## assert the pod's tasks/ matches this repo (a stale mount trains yesterday's physics)
 	@./scripts/task-sync-check.sh
 
+results: ## show the results table the event claims rest on (PVC /data/lab/results.csv; no `column` in the image)
+	@$(K) -n $(NS) exec deploy/station -- bash -lc 'cat /data/lab/results.csv' 2>/dev/null | grep -v Defaulted
+
 p5-dryrun: ## event-day preflight, one command (add GPU=1 for a scored rollout, SERVICES=1 to test GPU handback)
 	@GPU="$${GPU:-0}" SERVICES="$${SERVICES:-0}" bash -c \
 	  'set --; [ "$$GPU" = 1 ] && set -- "$$@" --gpu; [ "$$SERVICES" = 1 ] && set -- "$$@" --services; \

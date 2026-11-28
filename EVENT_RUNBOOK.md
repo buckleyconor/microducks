@@ -111,6 +111,10 @@ COURSE=/data/lab/courses/jane.json ./scripts/corridor-eval.sh auto 4 150
 # watching it in the viewport
 make gui-play COURSE=/data/lab/courses/jane.json ENVS=2 SECS=180
 
+# score AND record the trio (course, checkpoint, seed) + the numbers, one CSV row
+./scripts/log-result.sh jane --course /data/lab/courses/jane.json --block B3
+make results                               # the whole table, on the PVC, survives pod restarts
+
 # one-liners that save the evening
 make task-sync            # is the pod running this code?
 make duck-width           # measured duck collision envelope, if someone argues about clearance
