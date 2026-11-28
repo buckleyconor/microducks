@@ -299,3 +299,26 @@ API calls are the parts most likely to be wrong.
 * Explicitly NOT done: no retrain started. Every arrival number from before this fix describes a lane
   with painted-on walls, and starting a fresh 600-iteration run before the wall collides would just
   produce another number with that caveat attached.
+
+## The walls are a rule now, and that fixed the failure mode
+* Measured three independent ways and they agree: nothing in this scene resolves contact against the
+  duck except the ground. Placed dead inside the wall geom (which mj_data confirms sits at exactly
+  (0.0, -0.66, 0.15) — placement was never the bug), the duck moves 0.017 m in three steps and no
+  collision is reported. Placed inside the cone: stable to 1 cm over 30 steps, no collision reported.
+  Yet props end 31% of real rollouts. So props are lethal by *detection*, not solid by *pushback* —
+  which is upstream's design, not a defect: the obstacle task terminates on contact and never needs a
+  prop to be a barrier. The lane was built on a physics guarantee this pipeline does not offer.
+* Design fix instead of a geometry fix:
+  - `lane_exit` line moved from HALF_W + 0.25 to `HALF_W - 0.0555` (duck's measured half-width), so the
+    duck is terminated exactly where it would overlap the wall the participant can see. It *is* the
+    wall now; the old docstring ("with hard walls this should be unreachable") is gone.
+  - New `wall_proximity`: 0 at the centre line, 1 at the edge, with the penalty starting at
+    `HALF_W - DUCK_CLEARANCE` — the validator's own envelope. One number now decides what a participant
+    may build, what the duck is nudged away from, and where the run ends.
+  - `wall_contacts` sensor deleted. It reported 20-46 N with the duck dead centre and 0 N inside the
+    wall: the worst possible combination of answers. `obstacle_contacts` still excludes the walls, so a
+    graze of the edge never lands in the crash rate.
+* First iteration of the retrain (200 iters, 2,048 envs, event-shaped):
+  `field_boundary: 0.0000` — first zero this project has ever produced, against 59% under the painted
+  walls and 79% under the loose line — and `obstacle_collision` up to 0.48, meaning the duck now walks
+  *into the course* instead of out of the lane. Iteration time 7.3 s (more contacts alive now).

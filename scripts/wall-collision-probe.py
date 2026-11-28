@@ -186,6 +186,45 @@ print(
     flush=True,
 )
 
+# ---- 3b. CONTROL: teleport the duck *onto a prop that is known to stop it*.
+# Without this row, "the wall does not push back" cannot be attributed to the wall. If the duck also
+# stands inside the traffic cone untouched, then nothing but the ground collides in this scene and the
+# conclusion is about how kinematic colliders are placed by the reset path, not about my asset — which
+# would also mean a participant's props do not physically stop the duck, a far more serious finding.
+print("[probe] CONTROL — duck teleported onto the cone's own spawn position:", flush=True)
+try:
+    cone = env.scene["obstacle"]
+    cone_pos = cone.data.root_state_w.torch[0, :3].clone()
+    print(f"[probe]   cone at world {cone_pos.tolist()}", flush=True)
+    st = base.clone()
+    st[:, 0] = cone_pos[0]
+    st[:, 1] = cone_pos[1]
+    st[:, 2] = 0.06
+    st[:, 6:9] = 0.0
+    env.scene["robot"].write_root_state_to_sim(st)
+    env.scene.write_data_to_sim()
+    start = lane_local().clone()
+    peak = torch.zeros(n, device=env.device)
+    props = torch.zeros(n, dtype=torch.bool, device=env.device)
+    for _ in range(args.hold_steps):
+        env.step(torch.zeros(n, 3, device=env.device))
+        peak = torch.maximum(peak, sensor_force())
+        props |= mdp.obstacle_collision(env)
+    end = lane_local()
+    moved = (end - start).norm(dim=-1)
+    print(
+        f"[probe]   moved {moved.max():.3f} m off the cone, sensor peak {peak.max():.1f} N, "
+        f"obstacle_collision={'YES' if bool(props.any()) else 'no'}",
+        flush=True,
+    )
+    print(
+        "[probe]   if this says 'moved 0.0xx m' with obstacle_collision=no, the props are not blocking "
+        "either and the wall is not the special case.",
+        flush=True,
+    )
+except Exception as exc:  # noqa: BLE001
+    print(f"[probe] control skipped: {type(exc).__name__}: {exc}", flush=True)
+
 # ---- 4. open-loop drive: does it leave the lane, and does anything stop it? -----
 env.reset()
 max_abs_y = torch.zeros(n, device=env.device)

@@ -114,6 +114,53 @@ def mujoco_names(model, kind):
         return [f"<unreadable {type(exc).__name__}: {exc}>"]
 
 
+def val(x):
+    """Scalar or list out of a numpy or warp array; the warp model and the mujoco model store the same
+    records in two different array types and neither is worth branching over twice."""
+    for _ in range(2):
+        if hasattr(x, "numpy"):
+            x = x.numpy()
+        else:
+            break
+    try:
+        return [round(float(v), 4) for v in x]
+    except TypeError:
+        return x
+
+
+def geom_records(model, names, label):
+    """Per-geom collision records for the prims that matter, side by side.
+
+    The question being answered is not "is the wall there" (it is) but "what shape did it become and
+    is it allowed to collide". A mesh geom that converted with zero faces, a contype/conaffinity of 0,
+    or a geom group outside the robot's mask each produce exactly the observed symptom: the wall is
+    present, visible, listed in the model, and generates no contact. The cone is the control because
+    it demonstrably stops the duck.
+    """
+    if not hasattr(model, "geom_type"):
+        return
+    for i, nm in enumerate(names):
+        if not any(k in nm.lower() for k in ("wall", "trafficcone", "collisionplane", "trunk_base", "crate", "cardboard")):
+            continue
+        rec = {
+            "type": int(val(model.geom_type[i])),
+            "contype": int(val(model.geom_contype[i])),
+            "conaffinity": int(val(model.geom_conaffinity[i])),
+            "group": int(val(model.geom_group[i])),
+            "priority": int(val(model.geom_priority[i])),
+            "dataid": int(val(model.geom_dataid[i])),
+            "size": val(model.geom_size[i]),
+        }
+        if rec["dataid"] >= 0 and hasattr(model, "mesh_face_num"):
+            try:
+                rec["faces"] = int(val(model.mesh_face_num[rec["dataid"]]))
+                rec["verts"] = int(val(model.mesh_vert_num[rec["dataid"]]))
+            except Exception as exc:  # noqa: BLE001
+                rec["faces"] = f"unreadable {type(exc).__name__}"
+        print(f"[geom] {label} #{i} {nm}", flush=True)
+        print(f"[geom]      {rec}", flush=True)
+
+
 print(f"[dump] model-shaped objects found: {[l for l, _ in models]}", flush=True)
 for label, model in models:
     if not hasattr(model, "ngeom"):
@@ -126,6 +173,8 @@ for label, model in models:
             print(f"[dump]   {probe}: {len(found)}" + (f" e.g. {found[:6]}" if found else ""), flush=True)
         if len(names) <= 40:
             print(f"[dump]   all: {names}", flush=True)
+        if kind == "geom":
+            geom_records(model, names, label.split(".")[-1])
 
 for label, model in models:
     print(f"[dump] == {label} ({type(model).__module__}.{type(model).__name__})", flush=True)

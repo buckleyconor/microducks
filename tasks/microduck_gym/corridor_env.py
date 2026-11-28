@@ -33,7 +33,6 @@ import torch
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import TerminationTermCfg as DoneTerm
-from isaaclab.sensors import ContactSensorCfg
 from isaaclab.utils import configclass
 from isaaclab.utils import math as math_utils
 
@@ -53,6 +52,25 @@ from microduck_gym import corridor
 from microduck_gym.corridor import FINISH, HALF_L, HALF_W, LANE_LENGTH
 
 WALL_Y = HALF_W + 0.06
+
+# The lane edge as this pipeline can actually enforce it. Nothing here resolves contact against the
+# duck except the ground: placed dead inside the wall geom — which the solver confirms sits at exactly
+# (0.0, -0.66, 0.15) — it moves 0.017 m in three steps and the collision term never fires. The cone
+# behaves the same way when the duck is placed inside it. Props are lethal by *detection* (they end
+# 31% of rollouts) and not solid by *pushback*, and that is upstream's design, not a bug: the obstacle
+# task terminates on contact and never needs a prop to be a barrier. My lane assumed hard inherited
+# walls, and the afternoon that followed is written up in notes/STATE.md.
+#
+# So the wall is a rule, and this is its line. The duck's measured collision envelope is 0.111 m across
+# (duck-width.py), so its shell may not pass the point where it would overlap the wall the validator
+# told the participant was there.
+DUCK_SHELL_HALF_Y = 0.0555
+LANE_EDGE_Y = HALF_W - DUCK_SHELL_HALF_Y
+# Where the wall penalty starts biting: the same envelope the validator uses to decide whether a
+# course is passable. One number (DUCK_CLEARANCE) then governs what a participant may build, what the
+# duck is nudged away from, and where the run ends — which is the only way the promise made in the
+# editor is the promise kept by the simulator.
+LANE_WARN_Y = HALF_W - corridor.DUCK_CLEARANCE
 """Centre of a lane wall [m]; the 0.12 m thick wall's inner face lands exactly on the lane edge."""
 
 PROP_SLOTS = ("obstacle", "crate", "tall_box", "low_block", "cylinder", "thin_post")
@@ -295,15 +313,40 @@ def reset_corridor_field(
         asset.write_root_velocity_to_sim_index(root_velocity=root_state[:, 7:], env_ids=ids)
 
 
-def lane_exit(env, margin: float = 0.25) -> torch.Tensor:
-    """Episode ends if the duck ever leaves the lane.
+def lane_exit(env, edge_y: float = LANE_EDGE_Y, end_margin: float = 0.25) -> torch.Tensor:
+    """Episode ends when the duck's shell crosses the lane edge, or it walks past the far end.
 
-    With hard walls this should be unreachable, and it stays because a termination that cannot fire
-    is a cheap assertion that the walls are actually there. If it ever ends an episode, the walls
-    leaked and the number in the results table is a lie.
+    This term *is* the wall. It used to be documented as an assertion that the physical walls were
+    present — "with hard walls this should be unreachable" — and that sentence was wrong for weeks:
+    the walls never collided, so what looked like a leak was the lane's only boundary working
+    correctly, just set 0.3 m outside the wall it was supposed to be guarding.
+
+    `edge_y` is derived, not tuned: `HALF_W` minus the duck's measured half-width, so the duck is
+    terminated exactly where it would start to overlap the wall a participant can see. Setting it any
+    wider would let the duck occupy the clearance the validator promised the course needs.
     """
     relative = env.scene["robot"].data.root_link_pos_w.torch[:, :2] - env.scene.env_origins[:, :2]
-    return (relative[:, 1].abs() > HALF_W + margin) | (relative[:, 0].abs() > HALF_L + margin)
+    return (relative[:, 1].abs() > edge_y) | (relative[:, 0].abs() > HALF_L + end_margin)
+
+
+def wall_proximity(env, warn_y: float = LANE_WARN_Y, edge_y: float = LANE_EDGE_Y) -> torch.Tensor:
+    """0 at the centre line, 1 at the lane edge: how far the duck has encroached on a wall.
+
+    Replaces a contact-based penalty that could never fire. The old term read a `wall_contacts` sensor
+    filtered to the two wall prims; no contact was ever reported, across every run, while `lane_exit`
+    was ending the majority of episodes — the two facts sat next to each other unnoticed until someone
+    put them side by side. The sensor has been deleted from the scene: it reported 20-46 N with the
+    duck dead centre (so its filter was matching something other than the walls) and 0 N when the duck
+    was inside the wall, which is the worst possible combination of answers.
+
+    The replacement is geometric and continuous: encroachment past `warn_y` costs proportionally, and
+    `warn_y` is the validator's own clearance envelope. It gives the policy something to steer with
+    *before* the termination that would otherwise end the episode with no warning at all — which is the
+    actual reason to have walls in a lane: not to stop the duck, but to tell it where the middle is.
+    """
+    relative = env.scene["robot"].data.root_link_pos_w.torch[:, 1] - env.scene.env_origins[:, 1]
+    span = max(edge_y - warn_y, 1e-6)
+    return ((relative.abs() - warn_y) / span).clamp(0.0, 1.0)
 
 
 def _lane_wall_usd(size: tuple[float, float, float]) -> str:
@@ -337,7 +380,7 @@ def _lane_wall_usd(size: tuple[float, float, float]) -> str:
     # v2 in the name is not decoration: the first version of this asset had no defaultPrim, and a
     # generated asset that loads as an unresolved reference is exactly the kind of half-fixed file a
     # size-only cache would keep serving forever. Content revisions belong in the filename.
-    name = "lane_wall_v5_{}x{}x{}".format(*(f"{s:.3f}" for s in size))
+    name = "lane_wall_v6_{}x{}x{}".format(*(f"{s:.3f}" for s in size))
     path = out_dir / f"{name}.usd"
     # Recipe sidecar, not a size check. A generated asset that is merely *present* is how this task
     # nearly shipped a wall with no articulation root: the filename encoded only the dimensions, so
@@ -348,7 +391,16 @@ def _lane_wall_usd(size: tuple[float, float, float]) -> str:
         if sidecar.read_text().strip() == name:
             return str(path)
 
-    hx, hy, hz = (s / 2.0 for s in size)
+    # The converter takes the mesh from a Z-up stage into a Y-up MJCF world, and it does that to the
+    # *vertices* — not to the geom frame. Measured on the first wall that made it into the solver:
+    # authored (5.12, 0.12, 0.30), mj_model reported geom_size [0.06, 0.15, 2.56], a left cyclic shift
+    # of the half-extents. A wall whose length runs along the vertical axis and whose height runs
+    # along the lane is a wall the duck walks past, which is exactly what the push test kept saying.
+    # So the box is authored in the converter's axis order and the call site reads in lane order.
+    # If this ever needs re-deriving, `newton-model-dump.py` prints geom_size for the wall next to
+    # the cone's; the cone is the control and it is nearly axisymmetric, which is why the props never
+    # showed the bug.
+    hx, hy, hz = (v / 2.0 for v in (size[2], size[0], size[1]))
     points = [
         (-hx, -hy, -hz), (hx, -hy, -hz), (hx, hy, -hz), (-hx, hy, -hz),
         (-hx, -hy, hz), (hx, -hy, hz), (hx, hy, hz), (-hx, hy, hz),
@@ -427,22 +479,6 @@ def corridor_progress(env) -> torch.Tensor:
     # instrumentation rides on a term that demonstrably runs instead of its own zero-weight term.
     arrival_monitor(env)
     return robot_x.clamp(0.0, LANE_LENGTH) / LANE_LENGTH
-
-
-def wall_contact(env, sensor_name: str = "wall_contacts", threshold: float = 1.0) -> torch.Tensor:
-    """0 or 1 per env: is the duck touching a wall this step.
-
-    Deliberately not `isaaclab.envs.mdp.contact_forces`, which returns newtons above the threshold.
-    The first version used that and the forces are not small -- a 0.7 kg duck into a wall is tens of
-    newtons -- and mean reward fell from +24 to -274 within 82 iterations at 2,048 envs. A term that
-    dwarfs the task teaches a duck to stand still, so the penalty is bounded: contact costs a fixed
-    amount per second of contact, whatever the newtons.
-
-    Shape handling mirrors upstream's own collision termination (norm over the vector, then flatten
-    time and bodies and take `any`), because that is the one here that demonstrably works.
-    """
-    history = env.scene.sensors[sensor_name].data.net_normal_forces_w_history.torch
-    return (history.norm(dim=-1) > threshold).flatten(start_dim=1).any(dim=-1).float()
 
 
 def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -> torch.Tensor:
@@ -582,19 +618,15 @@ class CorridorNavigationCommandCfg(MicroDuckNavigationCommandCfg):
 
 @configclass
 class CorridorSceneCfg(MicroDuckObstacleSceneCfg):
-    """Adds a wall-only contact sensor.
+    """Adds the wall-only contact sensor's prim expressions.
 
-    Declared as a field rather than assigned in `__post_init__`: these configs are dataclasses, and
-    an attribute the class never declared is not guaranteed to survive the scene's own handling of
-    its cfg -- the failure would surface as a sensor that silently does not exist at first reset.
+    The sensor itself was removed (see `wall_proximity`: it could not see the walls it was filtered to,
+    and the walls could not be touched anyway), but the *split* stays: `obstacle_contacts` is the
+    upstream sensor that feeds the prop-collision termination, and it filters all eight obstacle names
+    including the two walls. Walls must not count as prop crashes — a graze of the lane edge is not the
+    same event as hitting a participant's trash can, and merging them would put the lane boundary into
+    the crash rate on the results sheet.
     """
-
-    wall_contacts: ContactSensorCfg = ContactSensorCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/Geometry/trunk_base(/.*)?",
-        filter_prim_paths_expr=["{ENV_REGEX_NS}/wall_left", "{ENV_REGEX_NS}/wall_right"],
-        history_length=4,
-        update_period=0.005,
-    )
 
 
 @configclass
@@ -605,7 +637,7 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         super().__post_init__()
 
         # Re-class the scene rather than replacing it: copy every field the parents already tuned
-        # (robot cfg, terrain, contacts) into the subclass that declares wall_contacts. Constructing
+        # (robot cfg, terrain, contacts) into the subclass below it. Constructing
         # a fresh scene here would silently undo whatever the upstream __post_init__ did to it.
         scene_fields = {f.name: getattr(self.scene, f.name) for f in dataclasses.fields(self.scene)}
         self.scene = CorridorSceneCfg(**scene_fields)
@@ -717,20 +749,16 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         self.scene.obstacle_contacts.filter_prim_paths_expr = [
             e for e in self.scene.obstacle_contacts.filter_prim_paths_expr if "wall" not in e
         ]
-        self.scene.wall_contacts.filter_prim_paths_expr = wall_exprs
+        del wall_exprs  # kept only to make the split above explicit
 
         self.terminations.field_boundary = DoneTerm(func=lane_exit, time_out=True)
         self.terminations.obstacle_collision = DoneTerm(func=mdp.obstacle_collision)
-        # Bounded, not newtons -- see wall_contact. -2.0 per second of contact against a reward that
-        # ends up around +30 is a firm discouragement rather than a wall of pain, and unlike the
-        # -30 failure cliff it does not end the episode. Confirmed by reading wall_touch back out of
-        # TensorBoard after a short run, because the last time I trusted this arithmetic it was wrong
-        # by an order of magnitude.
-        self.rewards.wall_touch = RewTerm(
-            func=wall_contact,
-            weight=-2.0,
-            params={"sensor_name": "wall_contacts", "threshold": 1.0},
-        )
+        # Bounded by construction (0..1) and geometric, so it cannot do what raw newtons did: mean
+        # reward fell from +24 to -274 within 82 iterations when this term was a force. -2.0 at full
+        # encroachment against a reward that ends up around +30 is firm discouragement, not a wall of
+        # pain. And unlike the termination it replaces, it warns before it kills: a duck that is only
+        # ever terminated for touching an edge learns to stop, and a stopped duck never arrives.
+        self.rewards.wall_touch = RewTerm(func=wall_proximity, weight=-2.0)
 
         # 7. The lane is 1.2 m wide, so 14 m of env spacing is generous; keep it, because the props
         #    parked outside the lane still belong to an env and envs must not share geometry.
