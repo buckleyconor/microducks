@@ -238,3 +238,18 @@ API calls are the parts most likely to be wrong.
   Still flagged NOT YET EXERCISED.
 * `notes/D5-course-layout.md` carries a superseded banner pointing at the revised D5, kept for its
   decomposition and cost estimates.
+
+## T+300 P5 started: dry run + event runbook
+* `scripts/p5-dryrun.sh` / `make p5-dryrun` (~30 s, no GPU, safe while a run is in flight): task-code
+  identity, passability selftest, editor-contract round trip (legal accepted / pocket refused /
+  unknown prop refused), station GPU+mounts+mirror assets+registration shim, egress posture, disk.
+  First live pass here: PASS=8 FAIL=0 NOTE=1 (the note is egress being on, which is a dev-only truth).
+  `--gpu` adds a scored rollout and *refuses* to run it under contention; `--services` adds the
+  GPU-handback test and is documented as the one that scales the station and kills in-flight runs.
+* `EVENT_RUNBOOK.md`: block shape and the measured timing budget (4.3-5.5 s/iter at 2,048 envs =>
+  ~160 iters in 15 min, ~200 in 18, plus 90-150 s of startup that is NOT inside the block), T-minus
+  checklist, facilitator script, command card, three named degraded modes, an 11-row failure
+  playbook where every row is something that actually happened on this build, and a rollback ladder.
+  Three of its claims were wrong on first draft and are now checked against the box: the pod label is
+  `app=microduck-station` (not `station`), snapshots live on the host at /srv/microduck/backup (not in
+  the pod), and `make station IMAGE=…` does nothing -- the image is hard-coded twice in the manifest.

@@ -112,6 +112,11 @@ gui-course: ## open the course editor in the viewport (OPEN=course.json SAVE=…
 task-sync: ## assert the pod's tasks/ matches this repo (a stale mount trains yesterday's physics)
 	@./scripts/task-sync-check.sh
 
+p5-dryrun: ## event-day preflight, one command (add GPU=1 for a scored rollout, SERVICES=1 to test GPU handback)
+	@GPU="$${GPU:-0}" SERVICES="$${SERVICES:-0}" bash -c \
+	  'set --; [ "$$GPU" = 1 ] && set -- "$$@" --gpu; [ "$$SERVICES" = 1 ] && set -- "$$@" --services; \
+	   ./scripts/p5-dryrun.sh "$$@"'
+
 corridor-train: ## train the corridor policy (PROFILE=station-gui ITERS=100 FIXED=0)
 	@PROFILE=$${PROFILE:-station-gui} ITERS=$${ITERS:-100} FIXED=$${FIXED:-0} bash -c \
 	  'CORRIDOR_FIXED=$$FIXED ./scripts/corridor-train.sh "$$PROFILE" "$$ITERS"'
