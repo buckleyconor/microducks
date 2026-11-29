@@ -167,13 +167,19 @@ seed next to the numbers, so a score challenged at 8pm can be re-run at 9pm.
 # authoring
 make gui-course OPEN=/data/lab/courses/jane.json SAVE=/data/lab/courses/jane.json MINUTES=12
 
-# training, warm-started, one fixed course per env-pool re-roll (default: re-rolls during training)
-ITERS=200 ./scripts/corridor-train.sh station-gui 200
+# One block of training. 100 iterations at 2,048 envs is ~17 min of training plus 90-150 s of startup.
+# It is a FINE-TUNE: cold 100-iteration runs score mean_speed 0.01-0.03 m/s and arrived=0%, so starting
+# from scratch on stage produces a duck that shuffles, and that looks like the station failing.
+HOUSE=/data/lab/policies/house/model_599.pt          # pre-trained offline on the RANDOM pool
+CKPT=$HOUSE ./scripts/corridor-train.sh station-gui 100
 
-# scoring: seed-derived lane (comparable across checkpoints)
-./scripts/corridor-eval.sh auto 8 180 7
-# scoring: the participant's own course
-COURSE=/data/lab/courses/jane.json ./scripts/corridor-eval.sh auto 4 150
+# Scoring always names its checkpoint. `auto` (newest checkpoint) is a development convenience and it bit
+# once already: mid-run it resolves to model_0.pt, i.e. iteration zero of an untrained policy, which scores
+# as a plausible arrival rate of nothing and reads like a result.
+# seed-derived lane, comparable across courses:
+./scripts/corridor-eval.sh $HOUSE 8 180 7
+# the participant's own course:
+COURSE=/data/lab/courses/jane.json ./scripts/corridor-eval.sh $HOUSE 4 150
 
 # watching it in the viewport
 make gui-play COURSE=/data/lab/courses/jane.json ENVS=2 SECS=180
