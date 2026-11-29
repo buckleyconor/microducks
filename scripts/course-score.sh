@@ -29,6 +29,12 @@ BLOCK="-"
 # CORRIDOR_HOUSE_CKPT at the shipped reference policy on event day; `auto` (newest checkpoint) is for
 # development, where "newest" is exactly what you want to grade against.
 CKPT="${CORRIDOR_HOUSE_CKPT:-auto}"
+
+# The house ledger records which ToF mount the reference policy was trained behind, because the sensor is
+# part of the policy's input: score a forward-mount policy through the shipping mount and it is being graded
+# on an observation it has never received, which produces a plausible-looking number about a different robot.
+# So the mount follows the checkpoint unless the operator set CORRIDOR_MOUNT deliberately.
+HOUSE_LEDGER=/data/lab/policies/house/house.csv
 ENVS=8
 SECS=180
 SEED=7
@@ -77,6 +83,18 @@ if [ "$CKPT" = "auto" ]; then
   echo "   reference policy: NEWEST checkpoint (development mode — not a leaderboard grading policy)"
 else
   echo "   reference policy: $CKPT"
+  TRAINED_MOUNT=$($K exec deploy/station -- bash -lc \
+    "grep -F '$CKPT' $HOUSE_LEDGER 2>/dev/null | tail -1 | cut -d, -f4" 2>/dev/null | tr -d '\r' | tail -1)
+  if [ -n "$TRAINED_MOUNT" ] && [ -z "${CORRIDOR_MOUNT:-}" ]; then
+    export CORRIDOR_MOUNT="$TRAINED_MOUNT"
+    echo "   sensor mount: $TRAINED_MOUNT (read from the house ledger — the policy is graded behind the"
+    echo "   ToF it was trained behind, not whatever the operator shell happens to export)"
+  elif [ -n "$TRAINED_MOUNT" ] && [ "${CORRIDOR_MOUNT:-}" != "$TRAINED_MOUNT" ]; then
+    echo "   reference policy: $TRAINED_MOUNT"
+    echo "   [FAIL] CORRIDOR_MOUNT=$CORRIDOR_MOUNT but this policy was trained behind '$TRAINED_MOUNT'."
+    echo "          That grades the course against a different robot than the one that was trained."
+    exit 1
+  fi
 fi
 OUT=$(COURSE="$COURSE" "$HERE/log-result.sh" "$WHO" ${COURSE:+--course "$COURSE"} \
         --ckpt "$CKPT" --envs "$ENVS" --secs "$SECS" --seed "$SEED" ${BLOCK:+--block "$BLOCK"} 2>&1)
