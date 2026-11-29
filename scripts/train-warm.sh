@@ -98,6 +98,18 @@ ELAPSED=$(( $(date +%s) - START ))
 
 echo
 echo "== run finished rc=${RC} in ${ELAPSED}s  (${NUM_ENVS} envs x ${MAX_ITERATIONS} iters)"
+
+# Dropped contacts are dropped physics, and nothing else about the run looks wrong: the reward curve
+# climbs, the checkpoints get written, and the collision termination and wall penalty are both reading a
+# contact buffer the solver quietly truncated. Two separate times this project has drawn conclusions about
+# how "punishing" the lane is from a run that had this line in its log, so it gets said out loud here
+# rather than left for someone to notice in a 40 MB file.
+DROPPED=$(grep -ac "exceeded MJWarp limit" "$MON/train.log" 2>/dev/null || true)
+if [ "${DROPPED:-0}" -gt 0 ]; then
+  echo "   CAUTION: $DROPPED 'exceeded MJWarp limit' warnings — the solver DROPPED collisions."
+  echo "            This run's arrivals/crashes/reward describe physics that did not happen."
+  echo "            Raise sim.physics.solver_cfg.nconmax (CORRIDOR_NCONMAX) and re-run before quoting it."
+fi
 echo "   monitor: $MON"
 
 # Peak VRAM. Two bugs lived here: awk had no input file (it read empty stdin and reported 0),

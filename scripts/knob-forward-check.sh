@@ -16,7 +16,8 @@ K="microk8s kubectl"
 
 VARS=("$@")
 [ ${#VARS[@]} -gt 0 ] || VARS=(CORRIDOR_MOUNT CORRIDOR_POOL_SLACK CORRIDOR_NUM_PROPS \
-                             CORRIDOR_DEST_SPEED CORRIDOR_EPISODE_S CORRIDOR_FIXED CORRIDOR_SEED)
+                             CORRIDOR_DEST_SPEED CORRIDOR_EPISODE_S CORRIDOR_FIXED CORRIDOR_SEED \
+                             CORRIDOR_NCONMAX ENV_STATION_GUI ENV_STATION_FULL)
 
 # The eval wrapper passes knobs as `export` statements inside a bash -lc payload; the train wrapper
 # passes them as `env` argv. Both shapes are checked, because they break differently: a quoting slip in

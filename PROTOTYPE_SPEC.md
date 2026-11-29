@@ -203,6 +203,26 @@ that was true before it was verified)*, TensorBoard via Ingress ✓ *(same: true
 manifests are plain YAML (no MicroK8s-only CRDs) so Charmed K8s is a straight port ✓.
 Docs: every pin in §4 reproducible from `make` targets; deviations §3 reflected back into the guide.
 
+## 8a. What the station may claim on stage (task-level, 2026-11-29)
+
+Infrastructure acceptance above is about the platform being able to run. This is about whether the demo
+content is worth showing, and it is deliberately narrow: a claim goes here only if a command reproduces it.
+
+| Claim | Status | Reproduce |
+|---|---|---|
+| A participant course is validated before it can be trained on, with a human reason when refused | **yes** | `make corridor`, `python3 scripts/course-score.py preview --course-file …` |
+| 2,048-env corridor training fits a 15–18 min block | **yes, at ~4.9 s/iter with forensics off** — and ~7.3 s/iter with them on, which is why they are opt-in | `make knob-check`, `./scripts/corridor-train.sh station-gui 200`, `/data/lab/logs/calibration.tsv` |
+| A scored rollout reports arrivals, crashes, lane exits, true finish time, and the sensor's own information horizon | **yes** | `./scripts/corridor-eval.sh <ckpt> 8 120`, then the `[corridor]` line |
+| The duck avoids the props a participant places | **NO — see D13.** Its ToF returns a ~0.6 m disc of floor on this chassis; props are discovered by contact | `notes/TOF-MOUNT.md`, one command |
+| Arrival rate on a fixed lane with a block-length training run | **not yet re-established.** Every corridor checkpoint before 02:55 trained on a lane dislocated by −1.4 m in x (see `notes/STATE.md`), so the three rows on `results.csv` are history, not baseline | `make results`, and the two runs named in STATE |
+| Participants author courses in the native viewport | **unproven** — `gui-course.py` has never been exercised end to end | `make gui-course OPEN=… SAVE=…` (still a to-do, not a ✓) |
+| The session can be projected over WebRTC | **unproven** on this image; local X viewport works via `gui-play.py` | blocked, listed in §12 |
+
+Two honest notes on the middle rows. The 4.9 s/iter figure is quoted because it was measured twice on the
+same profile and the difference between 16 and 25 minutes decides whether the block fits; and the arrival
+rate row is left *empty* rather than filled with the old 7.8% precisely because the bug that invalidated it
+was found four hours after that number was first said out loud.
+
 ## 9. Production-parity notes (MicroK8s → Charmed K8s)
 
 - Keep pod YAML vanilla (`nvidia.com/gpu` resource, hostPath/local PV or a real StorageClass, NodePort/Traefik→Charmed ingress). MicroK8s GPU add-on already sets the containerd socket, so the guide's containerd caveat is a MicroK8s-only wart; Charmed K8s uses the GPU Operator charm instead.

@@ -1285,7 +1285,15 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         #    physics, and both the collision termination and the wall penalty read them, so every
         #    conclusion about the lane being "too punishing" from that run is unverified until this is
         #    clean. corridor-eval.sh fails if a single warning appears.
-        self.sim.physics.solver_cfg.nconmax = 400
+        # Measured after placement was fixed (see the SET-not-add note in `reset_corridor_field`): with
+        # props actually standing in the lane where the validator put them, a 2,048-env corridor run logged
+        # 1,537,719 Newton contacts against an 819,200 cap — "exceeded MJWarp limit", which means the
+        # solver silently dropped collisions and every number the run printed was fiction. 400 per env was
+        # sized for the upstream open field with eight props scattered far away; the earlier runs looked
+        # *quiet* precisely because the props were 1.4 m off in y and touching nothing. 1,024 per env gives
+        # 2,097,152 slots, ~36% headroom over what was measured, and is overridable because VRAM on a
+        # 96Q slice is not infinite: `CORRIDOR_NCONMAX=768` if a run goes out of memory.
+        self.sim.physics.solver_cfg.nconmax = int(os.environ.get("CORRIDOR_NCONMAX", "1024"))
         self.sim.physics.solver_cfg.njmax = 2048
 
     def _apply_course_meshes(self, path):
