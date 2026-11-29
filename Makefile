@@ -61,7 +61,11 @@ calibrate:
 # Forwarded the *station* before, which only served 6006 if someone had hand-started tensorboard
 # inside the pod — otherwise it forwarded a port nobody was listening on and looked like success.
 # Now points at the real backend.
+# Second papercut, found on a post-reboot preflight: tensorboard runs with --path_prefix=/tensorboard,
+# so http://localhost:6006/ answers 404 with 9 bytes and every operator reads that as an outage.
+# Print the URL that actually works.
 tb:
+	@echo "  serving http://localhost:6006/tensorboard/   (root / answers 404 by design: --path_prefix)"
 	$(K) -n $(NS) port-forward svc/tensorboard 6006:6006
 
 # P4. Image reference is injected from the station manifest (see scripts/deploy-services.sh) so the

@@ -126,7 +126,11 @@ VRAM that never drops back toward zero between blocks means a session leaked; re
 5. "Save when it's green. Then you train, and then we watch it."
 6. During training: point at the TensorBoard curve, and say out loud what the axes are. Reward is
    metres progressed minus encroachment on the walls and the odd crash; the arrival term is the one
-   that matters.
+   that matters. Open `http://<node-internal-ip>:<traefik-nodePort>/tensorboard/` — on this box
+   `http://192.0.2.10:30093/tensorboard/`. The nodePort is a reinstall casualty, so re-derive it with
+   `make svc-check` (line "GET <base>/ -> 200" prints the URL it probed) rather than trusting this one. Note the
+   path: TensorBoard runs with `--path_prefix=/tensorboard`, so the bare root answers **404** — that is
+   not an outage, and `make tb` prints the working localhost URL for the same reason.
 7. On the run: run `./scripts/course-score.sh <name> <course> --block <Bn>` and read the card out —
    how far the duck got, how it died, and the score out of 100. State the score before the video.
 8. When it crashes, which it will about half the time, that is the lesson rather than the failure. One
@@ -213,7 +217,10 @@ python3 scripts/course-score.py preview --course-file /data/lab/courses/jane.jso
 # One block of training. 100 iterations at 2,048 envs is ~17 min of training plus 90-150 s of startup.
 # It is a FINE-TUNE: cold 100-iteration runs score mean_speed 0.01-0.03 m/s and arrived=0%, so starting
 # from scratch on stage produces a duck that shuffles, and that looks like the station failing.
-HOUSE=/data/lab/policies/house/model_599.pt          # pre-trained offline on the RANDOM pool
+# Ask for the path; do not write one down. Frozen policies are timestamped, so a typed
+# /data/lab/policies/house/model_599.pt is a file that has never existed, and train-warm.sh now refuses
+# a warm-start path that isn't a file rather than dying two minutes into the run.
+HOUSE=$(./scripts/house-current.sh)                     # CURRENT frozen policy (trained on the RANDOM pool)
 CKPT=$HOUSE ./scripts/corridor-train.sh station-gui 100
 
 # Scoring always names its checkpoint. `auto` (newest checkpoint) is a development convenience and it bit

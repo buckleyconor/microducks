@@ -732,3 +732,67 @@ against a nominal A of `-2.50`), and the menu says plainly that the duck is not 
 
 Standing rule from this stretch: for any claim about what the participant can *see*, print the value that
 describes the screen (camera position, mesh extent, visibility token), not the fact that a setter returned.
+
+## Post-reboot preflight (node came back ~20:00; the station pod is 2 min old)
+The cluster restarted while nobody was looking — every system pod shows a restart ~2 min in, the old
+`station-bbf8f56f5-wmmkd` is left as an `Unknown` record on `ubuntu-24-04`, and a replacement is up. A
+reboot is exactly the event the vGPU gate exists for, so the preflight was run rather than assumed:
+
+* `./scripts/p5-dryrun.sh`: **PASS=12 FAIL=0 NOTE=1**, repo `c252b0d`, 1 replica ready. Task code matches
+  the repo, corridor selftest 9/9 at 2.81 ms/validate, the participant preview refuses the launch-pocket
+  course with the validator's own sentence, GPU visible as `RTX Pro 6000 Blackwell DC-96Q`, knobs forward,
+  the newest run computed every collision, house policy ledgered (`20261129T085034Z_model_299.pt`,
+  mount=forward, 3 rows), 1.6 T free. The one note is the standing one: no NetworkPolicy, so the no-egress
+  posture is unproven until the event build applies one and `offline-check.sh` re-runs.
+* `./scripts/check-mempool.sh`: **GO** on the re-provisioned slice — torch 2.11.0+cu130, memory pools
+  present, and warp allocates inside graph capture, which is the check that gated P1 and P3.
+* TensorBoard answers, and here the check nearly produced a false alarm: `GET /` returns **404 with 9
+  bytes**, because the deployment runs `--path_prefix=/tensorboard`. `/tensorboard/` is 200 with 205 KB of
+  UI, `/tensorboard/data/runs` lists the runs, and the scalar tags include today's
+  `microduck_obstacle_avoidance_tof_flat_backlash/2026-11-29_05-53-08`. `services-check.sh` already probes
+  the prefixed URL, but `make tb` forwarded a port and said nothing, so an operator opening the forwarded
+  root reads "TensorBoard is down". `make tb` now prints the URL that works, and the runbook's training-day
+  step 6 carries the station URL (`http://192.0.2.10:30093/tensorboard/`, re-derive with `make svc-check`
+  because a reinstall moves the nodePort).
+
+Three holes with teeth, all of them between an operator's keyboard and the policy that grades the board:
+
+1. **The card's `HOUSE=` path has never existed.** It read `HOUSE=/data/lab/policies/house/model_599.pt`,
+   but frozen policies are timestamped, and the directory holds four of them
+   (`20261129T054749Z_model_599.pt`, `20261129T055353Z_model_599.pt`, `20261129T085033Z_model_599.pt`,
+   `20261129T085034Z_model_299.pt`) plus `CURRENT`, `house.csv`, `exported/` and one `_agent.yaml` sidecar
+   each — two of those checkpoints are also named `model_599.pt`, so the card's path was not even
+   unambiguous. The consequence was a 17-minute block ending in a load error, in front of a participant.
+   The card now says
+   `HOUSE=$(./scripts/house-current.sh)`, verified to emit exactly one line naming a file that exists in
+   the pod.
+2. **Nothing checked the warm-start path before the run.** `train-warm.sh` accepted any non-empty `$CKPT`
+   as `explicit $CKPT` and handed it to rsl_rl, so the bad path above would have failed at checkpoint-load
+   time, after startup. It now stats the two hand-written branches (`$CKPT`, `$PRETRAINED_CKPT`) and exits;
+   measured `0.36 s` to refusal with the bogus path, and the real CURRENT path still prints
+   `warm start : ... [explicit $CKPT]`. The walker-cache and newest-run branches came off the filesystem a
+   moment earlier, so they are not stat'd.
+3. **The ledger could be bypassed by a checkpoint that lost its row — found because the bypass was already
+   sitting on the disk.** `course-score.sh` reads the ToF mount out of `house.csv` and refuses a score when
+   the operator's `CORRIDOR_MOUNT` disagrees with it, but the lookup was only checked in its *non-empty*
+   branch: an empty lookup (no row, or no ledger at all) fell straight through to the station default, which
+   is the silent-wrong-sensor grading the ledger was written to stop. And an empty lookup was reachable:
+   `/data/lab/policies/house/` holds four checkpoints, the ledger has three rows, and
+   `20261129T054749Z_model_599.pt` is the orphan. The timestamps say where it came from: `freeze-house.sh`
+   landed 04:19 with the nested-`bash -lc` bug that copied the checkpoint while the ledger append silently
+   never ran, it was fixed at 05:54, and the orphan's mtime is 05:47:49 — squarely inside that window, and
+   it is the only checkpoint without a row. (Its `_agent.yaml` reads 19:41 because `freeze-house`/
+   `gui-play` backfilled sidecars by hash last night; that is not its age.) Any of the four paths is one
+   tab-completion away on grading day. `course-score.sh` now refuses a checkpoint that lives in the house
+   directory without a ledger row, before the rollout: measured refusal in stage 2 with no GPU touched, and
+   the two ledgered paths still resolve — `20261129T085034Z_model_299.pt -> forward`,
+   `20261129T085033Z_model_599.pt -> shipping`. The orphan itself is left on disk as evidence rather than
+   deleted; it is 600 iterations on the random pool like the two that are listed, but its mount is unknown
+   and both mounts are already covered, so it is a candidate for deletion, not for a back-filled row that
+   would be a guess.
+
+Still not run, on purpose: `make svc-check` (it scales the station down and up to prove GPU handback —
+safe right now since nothing is training, but it deletes any run in flight, so it is a decision, not a
+preflight step) and `offline-check.sh` (needs the NetworkPolicy applied, i.e. the event build). The viewer
+framing question from the last session is also still open: the camera auto-fits `env_0` and sits at x=+7
+rather than on the lane centre.

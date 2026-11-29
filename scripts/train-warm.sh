@@ -47,15 +47,26 @@ if [ "${CKPT:-}" = none ]; then
   # checkpoint with the wrong actor shape and it would die at load.
   CKPT=''; CKPT_SRC='none -- training from scratch (explicit)'
 elif [ -n "${CKPT:-}" ]; then
-  CKPT_SRC='explicit $CKPT'
+  CKPT_SRC='explicit $CKPT'; CKPT_STAT=1
 elif [ -n "${PRETRAINED_CKPT:-}" ]; then
-  CKPT="${PRETRAINED_CKPT}"; CKPT_SRC='$PRETRAINED_CKPT'
+  CKPT="${PRETRAINED_CKPT}"; CKPT_SRC='$PRETRAINED_CKPT'; CKPT_STAT=1
 elif [ -n "$WALKER" ]; then
   CKPT="$WALKER"; CKPT_SRC='pretrained walker (P1 cache)'
 else
   CKPT="$(ls -1t ${RUN_ROOT}/*/*/model_*.pt 2>/dev/null | head -1 || true)"
   if [ -n "$CKPT" ]; then CKPT_SRC='newest run (NOT the pretrained baseline)'
   else CKPT_SRC='none -- training from scratch'; fi
+fi
+
+# A hand-written checkpoint path that does not exist used to ride all the way into rsl_rl and die two
+# minutes into startup -- after the banner had already promised a warm start, and in front of a
+# participant. The event card named /data/lab/policies/house/model_599.pt, a file that has never existed:
+# frozen house policies are timestamped. Paths chosen by the cache/newest-run branches came off the
+# filesystem a moment ago, so only the two hand-written branches need the stat.
+if [ "${CKPT_STAT:-0}" = 1 ] && [ ! -f "${CKPT}" ]; then
+  echo "FATAL: warm-start checkpoint is not a file in this pod: ${CKPT}"
+  echo "       frozen house policies are timestamped -- ask for the current one: ./scripts/house-current.sh"
+  exit 1
 fi
 
 mkdir -p "$RUN_ROOT"

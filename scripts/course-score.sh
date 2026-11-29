@@ -95,6 +95,21 @@ else
     echo "          That grades the course against a different robot than the one that was trained."
     exit 1
   fi
+  # ...but an *empty* result used to fall through the same way, which is how the ledger can be bypassed:
+  # /data/lab/policies/house/ holds four checkpoints and the ledger has three rows, so
+  # 20261129T054749Z_model_599.pt is a house policy with no recorded mount. Grading the board with it
+  # would have used whatever CORRIDOR_MOUNT the operator's shell happened to export -- the exact failure
+  # the ledger exists to prevent. A checkpoint that lives in the house directory must have a row there.
+  if [ -z "$TRAINED_MOUNT" ] && [ "${CKPT#/data/lab/policies/house/}" != "$CKPT" ]; then
+    echo "   [FAIL] $CKPT is in the house directory but has no row in $HOUSE_LEDGER,"
+    echo "          so the ToF mount it was trained behind is unknown. Refusing to grade a leaderboard"
+    echo "          policy on an observation it may never have received."
+    echo "          Choose a ledgered one: make house   (or freeze a new one: make house CKPT=... ITERS=... MOUNT=...)"
+    exit 1
+  fi
+  if [ -z "$TRAINED_MOUNT" ]; then
+    echo "   sensor mount: ${CORRIDOR_MOUNT:-<station default, not from the ledger>} (not a house policy, no ledger row)"
+  fi
 fi
 OUT=$(COURSE="$COURSE" "$HERE/log-result.sh" "$WHO" ${COURSE:+--course "$COURSE"} \
         --ckpt "$CKPT" --envs "$ENVS" --secs "$SECS" --seed "$SEED" ${BLOCK:+--block "$BLOCK"} 2>&1)
