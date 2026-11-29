@@ -123,9 +123,19 @@ def card(args) -> int:
     print(f"arrived {args.arrived:.1f}%   crashed {args.crashed:.1f}%   left lane {args.lane_exit:.1f}%")
     if args.median_s is not None:
         print(f"median outcome time: {args.median_s:.1f} s")
-    print("score breakdown (of 100):")
+    # Labelled as what the COURSE earns, not what the duck did. The component computed from `arrived` is
+    # 0.05*(1-arrived): the participant is awarded points for the duck *not* finishing, because the number
+    # ranks courses by how badly they defeat a fixed policy. Printed under its metric name it reads as the
+    # duck earning credit for arriving, which is the exact opposite of the row it sits next to.
+    print("score breakdown (of 100) - points are what the course earned:")
+    labels = {
+        "progress": ("held the duck back", WEIGHTS["progress"]),
+        "crashed": ("made it crash", WEIGHTS["crashed"]),
+        "lane_exit": ("made it leave the lane", WEIGHTS["lane_exit"]),
+        "arrived": ("kept it from finishing", WEIGHTS["arrived"]),
+    }
     for k in ("progress", "crashed", "lane_exit", "arrived"):
-        print(f"   {k:10s} {parts[k] * 100:5.1f}")
+        print(f"   {labels[k][0]:<24} {parts[k] * 100:5.1f} / {labels[k][1] * 100:3.0f}")
     print(f"TOTAL: {score:.0f}")
     return 0
 
