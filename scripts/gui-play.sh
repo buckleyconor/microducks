@@ -39,11 +39,31 @@ if [ -z "$CKPT" ]; then
 fi
 [ -n "$CKPT" ] || { echo "no checkpoint to load; train something first (make corridor-train)"; exit 2; }
 
+# Which ToF mount is this policy about to be watched through? `course-score.sh` refuses a mismatch, and the
+# rule exists because the two mounts measured 35 points apart on crash rate: a policy trained behind the
+# forward sensor and demonstrated behind the shipping one is not the policy anyone trained. Watching has to
+# honour it too, or the demo quietly becomes a different animal from the number on the leaderboard card.
+MOUNT="${CORRIDOR_MOUNT:-}"
+if [ -z "$MOUNT" ]; then
+  MOUNT="$($K exec deploy/station -- bash -lc "awk -F, -v c='$CKPT' 'NR>1 && \$2==c {print \$4}' /data/lab/policies/house/house.csv 2>/dev/null | head -1" 2>/dev/null | tr -d '\r')"
+  if [ -n "$MOUNT" ]; then
+    echo "[gui-play] house ledger: this policy was trained behind the '$MOUNT' ToF mount; watching it through that one"
+  else
+    MOUNT="shipping"
+    echo "[gui-play] NOTE: $CKPT is not in the house ledger, so assuming '$MOUNT' (the real hardware mount)."
+    echo "           If it was trained with CORRIDOR_MOUNT=forward, pass CORRIDOR_MOUNT=forward -- otherwise"
+    echo "           you are watching a policy behind a sensor it never had, and it will look inexpert."
+  fi
+fi
+
 ARGS="--task $TASK --checkpoint $CKPT --num_envs $NUM_ENVS --seconds $RUNSECONDS --viz kit"
+# The remote exits with the rollout's status, not the status of the echo after it (see gui-course.sh).
 $K exec deploy/station -- bash -lc "
   cd /workspace/isaaclab &&
-  PYTHONPATH=/data/lab-tasks CORRIDOR_FIXED=$FIXED CORRIDOR_SEED=$SEED \
+  PYTHONPATH=/data/lab-tasks CORRIDOR_FIXED=$FIXED CORRIDOR_SEED=$SEED CORRIDOR_MOUNT=$MOUNT \
   ${COURSE:+CORRIDOR_COURSE_FILE=$COURSE} \
   timeout $((RUNSECONDS + 300)) uv run --project /workspace/isaaclab --no-sync \
     isaaclab -p /tmp/gui-play.py $ARGS
-  echo exit=\$?"
+  rc=\$?
+  echo exit=\$rc
+  exit \$rc"

@@ -100,6 +100,12 @@ corridor-eval: ## score a checkpoint on one fixed lane: arrivals, crashes, media
 corridor-task: ## corridor task check: validator, pod bytes, registration, progress sanity (no GPU)
 	@./scripts/corridor-check.sh
 
+watch: ## Watch the frozen house policy run a course in the viewport (COURSE=/data/lab/courses/x.json)
+	@CKPT="$$(./scripts/house-current.sh)"; \
+	[ -n "$$CKPT" ] || { echo "no house policy: run ./scripts/freeze-house.sh first"; exit 2; }; \
+	echo "watching with $$CKPT"; \
+	COURSE="$(COURSE)" CKPT="$$CKPT" NUM_ENVS="$${NUM_ENVS:-4}" RUNSECONDS="$${RUNSECONDS:-120}" ./scripts/gui-play.sh
+
 gui-play: ## watch a policy run the lane in the Isaac Sim viewport, local X (CKPT=auto COURSE=path)
 	@CKPT="$${CKPT:-}" COURSE="$${COURSE:-}" NUM_ENVS=$${ENVS:-2} RUNSECONDS=$${SECS:-240} ./scripts/gui-play.sh
 

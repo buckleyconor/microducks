@@ -92,14 +92,37 @@ if args.checkpoint:
     import yaml  # noqa: E402
 
     run_dir = pathlib.Path(args.checkpoint).parent
-    # rsl_rl 5.x writes params/agent.yaml; older layouts used params.yaml at run root.
-    for cand in (run_dir / "params" / "agent.yaml", run_dir / "params.yaml"):
+    # rsl_rl 5.x writes params/agent.yaml; older layouts used params.yaml at run root; freeze-house.sh puts a
+    # `<checkpoint stem>_agent.yaml` beside a frozen copy, because a frozen policy deliberately has no params/
+    # directory -- it was copied out of the run directory so the artifact the station grades with cannot be
+    # overwritten by the next run.
+    stem = pathlib.Path(args.checkpoint).stem
+    for cand in (run_dir / "params" / "agent.yaml", run_dir / "params.yaml",
+                 run_dir / f"{stem}_agent.yaml",
+                 # a frozen copy named 20261129T085034Z_model_299.pt also has the freeze stamp alone as prefix
+                 run_dir / (stem.split("_model_")[0] + "_agent.yaml")):
         if cand.is_file():
             train_cfg = yaml.safe_load(cand.read_text())
             print(f"[gui-play] TRAIN_CFG {cand}", flush=True)
             break
     if train_cfg is None:
-        raise FileNotFoundError(f"no rsl_rl train config found near {run_dir}")
+        # Fall back to the task's registered rsl_rl cfg, which is the source `isaaclab play` uses -- and
+        # `isaaclab play` is how scoring runs. A viewer that disagreed with the grader about the network would
+        # be showing a different duck from the one on the score card. Rewards, ToF mount and the course live in
+        # the env cfg and come from the same CORRIDOR_* knobs either way; this file is only the network.
+        try:
+            from isaaclab_tasks.utils import get_rl_cfg  # noqa: E402
+            train_cfg = get_rl_cfg(args.task, "rsl_rl")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[gui-play] registered-cfg lookup unavailable: {type(exc).__name__}: {exc}", flush=True)
+        if train_cfg is not None:
+            print(f"[gui-play] TRAIN_CFG {args.task} registered cfg (no params/ beside {args.checkpoint}); "
+                  f"same source scoring uses", flush=True)
+    if train_cfg is None:
+        raise FileNotFoundError(
+            f"no rsl_rl train config near {run_dir} and no registered cfg for {args.task}. Either point CKPT "
+            f"at the run directory's model_*.pt, or freeze with a sidecar: "
+            f"{run_dir / (stem + '_agent.yaml')}")
 runner = OnPolicyRunner(env, train_cfg, log_dir=None, device=unwrapped.device)
 if args.checkpoint:
     runner.load(args.checkpoint)

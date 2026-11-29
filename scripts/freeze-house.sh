@@ -67,6 +67,18 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 DEST="$HOUSE_DIR/${STAMP}_model_${ITER}.pt"
 cp "$CKPT" "$DEST"
 test -s "$DEST" || { echo "  copy came out empty"; exit 1; }
+# Carry the agent cfg with the weights. A frozen policy deliberately has no params/ directory beside it -- that
+# is the point of copying it out of the run directory, so the grading artifact cannot be overwritten by the
+# next run -- but `OnPolicyRunner` still needs a network definition to rebuild the policy, and a viewer that
+# cannot load the checkpoint is not a demo. `scripts/gui-play.py` looks for exactly this filename, and falls
+# back to the task's registered cfg (what `isaaclab play` and therefore scoring use) if it is missing.
+AGENT="$(dirname "$CKPT")/params/agent.yaml"
+if [ -f "$AGENT" ]; then
+  cp "$AGENT" "$HOUSE_DIR/${STAMP}_model_${ITER}_agent.yaml"
+  echo "  agent cfg sidecar: ${STAMP}_model_${ITER}_agent.yaml"
+else
+  echo "  NOTE: no params/agent.yaml beside $CKPT; viewers will fall back to the registered task cfg"
+fi
 # CURRENT holds the path and nothing else, so `$(cat CURRENT)` is directly usable as an argument.
 # Provenance goes in the ledger, where it can be read but cannot be interpolated into a command by accident.
 echo "$DEST" > "$HOUSE_DIR/CURRENT"
