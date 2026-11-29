@@ -179,8 +179,8 @@ seed next to the numbers, so a score challenged at 8pm can be re-run at 9pm.
 
 ```bash
 # authoring
-# NOT READY on this image: omni.ui Window is not a context manager in this build, so the panel
-# never renders (see notes/STATE.md). Authoring path that IS proven is the JSON file below.
+# PANEL DOES NOT DISPLAY on this image (omni.ui windows construct, report visible=True, and never map --
+# notes/STATE.md has the frames). Its logic is tested and green; its surface is not. Use the JSON path.
 make gui-course OPEN=/data/lab/courses/jane.json SAVE=/data/lab/courses/jane.json MINUTES=12  # broken
 # proven authoring path: edit the JSON, preview it against the validator, then score it
 python3 scripts/course-score.py preview --course-file /data/lab/courses/jane.json

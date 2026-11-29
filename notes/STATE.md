@@ -602,3 +602,28 @@ is already proven end to end is the file path — a course JSON, validated by `c
 participants the sentence, not just a verdict), loaded with `CORRIDOR_COURSE_FILE`, and scored by
 `course-score.sh`. That chain ran three times today against real checkpoints (`demo-legal` scored 28 and
 37/100 under the two graders). So the agenda survives; the drag-and-drop promise does not.
+
+## The editor is fixed except for the one thing a screenshot can prove
+`AUTOTEST=1 ./scripts/gui-course.sh` now runs the whole panel contract green: every prop variant exists in
+the stage (18/18), moves read back **exactly** (`readback_error_m` 0.0 on both probed slots), yaw writes, the
+flat template validates, a slot can be emptied, `--open` loads, and Save writes a course the **simulator
+then runs and scores** (`editor-authored` reached 96% of the lane, crashed 99%, 32/100). Seven defects had to
+die to get there — Save sub-scripting `None`, the cfg built outside the task registration, `GetOps`, the
+rotate-op type, `ComputeLocalTransformation`, `{"prop": null}` round-tripping as a prop named `None`, and the
+`obstacle` slot's prim actually being called `Obstacle` (that one silently discarded every move a
+participant made on that slot, and only showed up as a 0.7 m "readback error").
+
+What is **not** fixed: the panel never appears on screen. A minimal `ui.Window` with `build_fn`,
+`visible=True` and `focus()` reports itself visible, an X window exists under the app title, and frames
+captured 20 s apart across `visible`/`auto_resize`/dock attempts show only the viewport — and one frame shows
+the app window unmapped entirely. `dock_in_window`/`deferred_dock_in` want a host window id this build
+doesn't expose and `omni.kit.window.content_manager` isn't installed, so there is no way to dock it into the
+main window from here. Tried with the default `--viz kit` launch and with
+`--experience /workspace/isaaclab/apps/isaaclab.python.kit` (full UI); neither shows widgets. Evidence:
+`logs/gui-course-proof/` plus `scripts/uiprobe3.py`, which is the 60-line window test, and
+`scripts/gui-course-proof.sh`, which is the capture harness that made "it constructed fine" falsifiable.
+
+So: the authoring *logic* is done and tested; the authoring *surface* is unresolved, and the JSON path stays
+the event's authoring route. The honest framing for the day is that participants write a course and the
+station refuses it with a reason, which is the same rule the sim enforces — the drag-and-drop version is a
+Kit UI integration problem, not a corridor problem.
