@@ -570,3 +570,35 @@ API calls are the parts most likely to be wrong.
   bottleneck 0.39 m / margin +0.09 m — *better* than the legal fixture's 0.38/+0.08 — and is rejected because
   a cardboard box pokes through the lane wall. Routing margin and wall-poking are independent failure modes,
   so participants must be shown the validator's sentence, never just a margin number.
+
+## The participant editor, exercised for the first time: it boots now, and it still has no UI
+`scripts/gui-course.py --autotest` (via `AUTOTEST=1 ./scripts/gui-course.sh`) drives the panel's own buttons
+without a human at the workstation. It got the corridor stage up (`STAGE_READY props per slot=4 slots=6`) for
+the first time ever, after four fixes found by that one command:
+
+1. **`save()` sub-scripted `validate()`, which returned None** — the participant presses Save at the end of
+   their 12 minutes and the panel dies with `TypeError: 'NoneType' object is not subscriptable`. Found by
+   reading, before any run.
+2. **The editor cfg was built by subclassing `MicroDuckCorridorEnvCfg`, which is not self-sufficient.** The
+   task registration injects the articulation and several observation terms; a bare subclass carries isaaclab's
+   MISSING sentinel (`_Preset`) in `scene.robot` and `observations.joint_pos`, and dies as
+   `_Preset object has no attribute 'prim_path'` / `term 'joint_pos' is not of type ObservationTermCfg`. Both
+   look like a broken task registration and are the opposite. Fixed by taking `parse_env_cfg(...)` — the same
+   path `isaaclab play` and gui-play.py use — and mutating it (`apply_editor_mods`).
+3. **`UsdGeom.Xformable.GetOps()` does not exist in Kit's USD 25.11**; `GetOrderedXformOps()` does. Same family
+   as `Prim.GetVisibility`/`TraverseAllPrims` being absent: Kit's pxr is not the venv's pxr, so API guesses have
+   to be checked inside Kit, not against documentation.
+4. **Writing the rotate op raises a `UsdStage` `SetValueException` on every prop** (`yaw write refused`, 12
+   prims). That used to be fatal during construction; it is now reported and skipped, because a participant who
+   never rotates anything should not lose the session to a field that is 12% of the file. Yaw authoring is
+   therefore **not available** on this build, and the line to fix is `_put`'s `ops[1].Set(...)`.
+
+Still broken, and it is the reason the editor is not event-ready: **`omni.ui._ui.Window` does not support the
+context manager protocol in this build**, so `_build_ui` cannot construct the panel and no buttons exist to
+click. Everything *below* the UI works: stage, prop variants, position writes, the validator call, the writer.
+
+What this changes for the event: authoring through the native viewport is **not ready**, and the fallback that
+is already proven end to end is the file path — a course JSON, validated by `corridor.validate` (which gives
+participants the sentence, not just a verdict), loaded with `CORRIDOR_COURSE_FILE`, and scored by
+`course-score.sh`. That chain ran three times today against real checkpoints (`demo-legal` scored 28 and
+37/100 under the two graders). So the agenda survives; the drag-and-drop promise does not.

@@ -80,36 +80,40 @@ def variant_name(slot: str, prop: str) -> str:
     return slot if prop == SLOT_ASSET_FOOTPRINT[slot][0] else f"{slot}__{prop}"
 
 
-class EditorEnvCfg(MicroDuckCorridorEnvCfg):
-    """The corridor stage with every prop in every slot, and nothing simulated but the props."""
+def apply_editor_mods(cfg):
+    """Turn the registered corridor cfg into an authoring stage: one env, every prop variant present.
 
-    def __post_init__(self):
-        super().__post_init__()
-        self.scene.num_envs = 1
-        # The 24 variants. Spawned from the scene entries that already know how to spawn each prop.
-        template = {prop: getattr(self.scene, entry) for prop, entry in {
-            "cardboard_box": "crate", "trash_can": "low_block",
-            "bedside_table": "cylinder", "traffic_cone": "obstacle",
-        }.items()}
-        for slot in PROP_SLOTS:
-            base = getattr(self.scene, slot)
-            for prop, src in template.items():
-                if prop == SLOT_ASSET_FOOTPRINT[slot][0]:
-                    continue
-                name = f"{slot}__{prop}"
-                cfg = base.replace(
-                    prim_path=f"{{ENV_REGEX_NS}}/{name}",
-                    spawn=copy.deepcopy(src.spawn),
-                    init_state=RigidObjectCfg.InitialStateCfg(pos=(PARK_X, 0.0, 0.0)),
-                )
-                setattr(self.scene, name, cfg)
-        # The duck stays on its start line. This line used to move it to (0, 3) "out of the way" by writing
-        # `self.scene.robot.init_state.pos`, which raised `AttributeError: _Preset object has no attribute
-        # 'init_state'` at cfg construction — the panel never opened, and the failure looked like a task
-        # registration problem. Leaving it there is the better behaviour anyway: the launch pocket and the
-        # lane-edge rule are both defined relative to where the duck actually starts, so a facilitator should
-        # be pointing at that duck, not at an empty start line with the duck parked in the next env.
-
+    This mutates the cfg that `parse_env_cfg` returned instead of subclassing the cfg class, and that choice
+    is the whole story of why this panel never opened. `MicroDuckCorridorEnvCfg` is not self-sufficient: the
+    task registration injects the articulation and several observation terms into it, so a direct subclass
+    carries isaaclab's MISSING sentinel (`_Preset`) in `scene.robot` and in `observations.joint_pos`, and env
+    construction dies with `_Preset object has no attribute 'prim_path'` or `Configuration for the term
+    'joint_pos' is not of type ObservationTermCfg`. Both read like a broken task registration; both are the
+    opposite. The cfg was built *outside* the registration path, and the only supported way to get a complete
+    corridor cfg is the one `isaaclab play` and gui-play.py already use.
+    """
+    cfg.scene.num_envs = 1
+    # The 24 variants, spawned from the scene entries that already know how to spawn each prop.
+    template = {prop: getattr(cfg.scene, entry) for prop, entry in {
+        "cardboard_box": "crate", "trash_can": "low_block",
+        "bedside_table": "cylinder", "traffic_cone": "obstacle",
+    }.items()}
+    for slot in PROP_SLOTS:
+        base = getattr(cfg.scene, slot)
+        for prop, src in template.items():
+            if prop == SLOT_ASSET_FOOTPRINT[slot][0]:
+                continue
+            variant = base.replace(
+                prim_path=f"{{ENV_REGEX_NS}}/{slot}__{prop}",
+                spawn=copy.deepcopy(src.spawn),
+                init_state=RigidObjectCfg.InitialStateCfg(pos=(PARK_X, 0.0, 0.0)),
+            )
+            setattr(cfg.scene, f"{slot}__{prop}", variant)
+    # The duck stays on its start line. This block used to teleport it to (0, 3) "out of the view" by writing
+    # `scene.robot.init_state.pos`, which is the line that raised the _Preset AttributeError above. It stays
+    # because the launch pocket and the lane-edge rule are both defined relative to where the duck actually
+    # starts, so a facilitator should be pointing at that duck, not at an empty start line."""
+    return cfg
 
 
 
@@ -138,13 +142,26 @@ class CourseEditor:
         if not prim:
             return
         xf = UsdGeom.Xformable(prim)
-        if not xf.GetOps():
+        # `GetOps()` does not exist on Xformable in this USD build (25.11 in Kit); the ordered-ops accessor
+        # does. Same family of surprise as `Prim.GetVisibility` and `TraverseAllPrims` being absent -- this
+        # is the pxr that Kit ships, not the one the venv resolves, so API guesses have to be checked here.
+        ops = xf.GetOrderedXformOps()
+        if not ops:
             xf.AddTranslateOp()
             xf.AddRotateXYZOp()
-        ops = xf.GetOps()
+            ops = xf.GetOrderedXformOps()
         ops[0].Set(Gf.Vec3d(x, y, 0.02))
         if len(ops) > 1:
-            ops[1].Set(Gf.Vec3f(0.0, 0.0, yaw_deg))
+            # Yaw is best-effort. Writing the rotate op raised a UsdStage SetValueImpl exception on the very
+            # first prim this panel touched, which would otherwise kill the process during construction --
+            # i.e. a participant who never wants to rotate a prop would lose the whole session to a field that
+            # is 12% of the file. Position is what the validator's passability verdict depends on, so position
+            # is fatal and yaw is reported. If yaw matters on event day, this is the line to fix.
+            try:
+                ops[1].Set(Gf.Vec3f(0.0, 0.0, yaw_deg))
+            except Exception as exc:  # noqa: BLE001
+                print(f"[editor] yaw write refused on {name}: {type(exc).__name__} "
+                      f"(position only; the prop stays unrotated)", flush=True)
 
     def _show(self, slot: str, prop: str):
         """Park the variant this slot was showing, un-park the one it should show, keeping the pose."""
@@ -243,7 +260,13 @@ class CourseEditor:
 
 
 
-cfg = EditorEnvCfg()
+# Built through the registration path, then modified -- see apply_editor_mods.
+from isaaclab_tasks.utils import parse_env_cfg  # noqa: E402  (post-Kit: this imports pxr)
+
+cfg = parse_env_cfg("IsaacContrib-Corridor-MicroDuck", device="cuda", num_envs=1)
+apply_editor_mods(cfg)
+print(f"[editor] cfg built from the registered task: robot={type(cfg.scene.robot).__name__}", flush=True)
+
 validate_launch(cfg, args)
 env = ManagerBasedRLEnv(cfg)
 print(f"[editor] STAGE_READY props per slot={len(PROPS)} slots={len(PROP_SLOTS)}", flush=True)

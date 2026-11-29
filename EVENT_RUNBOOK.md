@@ -179,7 +179,11 @@ seed next to the numbers, so a score challenged at 8pm can be re-run at 9pm.
 
 ```bash
 # authoring
-make gui-course OPEN=/data/lab/courses/jane.json SAVE=/data/lab/courses/jane.json MINUTES=12
+# NOT READY on this image: omni.ui Window is not a context manager in this build, so the panel
+# never renders (see notes/STATE.md). Authoring path that IS proven is the JSON file below.
+make gui-course OPEN=/data/lab/courses/jane.json SAVE=/data/lab/courses/jane.json MINUTES=12  # broken
+# proven authoring path: edit the JSON, preview it against the validator, then score it
+python3 scripts/course-score.py preview --course-file /data/lab/courses/jane.json
 
 # One block of training. 100 iterations at 2,048 envs is ~17 min of training plus 90-150 s of startup.
 # It is a FINE-TUNE: cold 100-iteration runs score mean_speed 0.01-0.03 m/s and arrived=0%, so starting
