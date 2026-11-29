@@ -383,7 +383,8 @@ API calls are the parts most likely to be wrong.
       finish_time: n=7 median=23.0s p95=30.6s        exits: sideways=18 past_end=0
       crash_forensics: n=29 median_gap=-0.06 m  no_contact=0 (0%)  median_|y|=0.08 m
 * Therefore: **do not raise `destination_speed`.** The trigger for that decision (p95 arrival near the
-  cap) was an artifact; true p95 is 30.6 s against a 45 s clock. And the experiment I ran before noticing
+  cap) was an artifact; true p95 is 30.6 s against a 45 s clock. SUPERSEDED BELOW: "what is left is
+  steering" turned out to be wrong too — it is the observation. And the experiment I ran before noticing
   made it worse anyway — commanding up to 0.40 m/s *lowered* mean speed from 0.11 to 0.09, i.e. the policy
   does not track the cap. The clock has a third of its budget spare; what's left is steering.
 * Crash forensics close the other open question: every crash had a prop surface-to-surface overlapping
@@ -395,3 +396,45 @@ API calls are the parts most likely to be wrong.
   `lane_exit` into two predicate helpers produced `bitwise_or_cuda not implemented for Float` at the OR
   with nothing in the source explaining it, so the termination is back to the one expression that has
   always worked and the helpers serve the monitor only.
+
+
+## The duck cannot see the props that kill it (this is the crash rate)
+* Measured inside the env, convention-free, on the fixed lane with the lane-slack checkpoint:
+      at_spawn_sensor: n=60  median_return=0.28 m  median_true_gap=0.90 m  returns_missing=20
+                       rays_beyond_0.6m=157/1312
+      sensor_prop_corr: r=+0.26 (n=5166 sampled steps)
+      crash_forensics: median_gap=-0.07 m  no_contact=0 (0%)  median_|y|=0.07 m
+  The launch-pocket rule guarantees the nearest prop is >= 0.8 m away at reset, and the measured
+  median true gap of 0.90 m confirms the rule is doing its job. At that same moment the ToF's nearest
+  valid return is 0.28 m. One third of spawns get no valid return at all, and 88% of all valid returns
+  are inside 0.6 m. The observation is a small disc of floor around the duck's feet.
+* So the ~45-50% crash rate is explained: `obstacle_collision` fires on real contact every time (0%
+  false positives), and the policy's sensor does not report the thing it is contacting. Retraining
+  longer cannot fix an observation that does not contain the obstacle, which is why the answer is not
+  "more iterations".
+* Geometry behind it: sensor at 0.13 m above the floor, `min_distance=0.12`, `max_distance=4.0`, mount
+  offset `(0, 0, -0.083)` from the head body with an offset rotation of ~110 deg about +Y, and
+  `mount_pitch_degrees=(-10, 10)` randomization. All four course props stand 0.46-0.89 m, so prop height
+  is not the discriminator — the beam simply is not covering the lane ahead.
+* Two mistakes of mine sat on top of this and are worth recording, because both were caught by evidence
+  rather than by reading:
+  - `getattr(tof.data, "quat_w", ...)` returned nothing, so the axis fell back to composing from
+    `trunk_base` (the articulation has **no body named head** — it has `neck`, `neck_pitch_1`,
+    `jaw_soft`), producing "eyes at 0.02 m pointing backwards". The attribute is `quat_w_world`.
+  - Recomputed with that attribute the axis said backwards-and-up (`cos=-0.80, up=+0.63`) while the
+    returns said the opposite (median 0.28 m, consistent with looking *down* at the floor). A camera
+    frame convention I did not verify was the likeliest explanation, so the claim was dropped and
+    replaced with the spawn measurement above, which needs no convention at all.
+  - Also: naming a local variable `x` inside a reward term shadowed the lane-local `x` eight lines
+    below, and the resulting tensor error named the *victim* line, not the culprit. Eight stats blocks
+    share one function namespace in there.
+* Consequences for the event, to be reflected in the runbook wording: do not promise "the duck learns to
+  avoid your course". Promise arrival rate, and let the crash rate be the teaching moment — participants
+  watch a duck discover their trash can by touching it, which is a truer and more interesting lesson
+  about embodiment than a clean demo: observation bounds policy, and the fix is a sensor with a real
+  information horizon, not more training.
+* Next experiment, with a falsifiable hypothesis: point the ToF forward in a branch config (same lane,
+  same validator, `CORRIDOR_MOUNT=forward`) and retrain 200 iterations. If the crash rate does not fall
+  materially, the observation hypothesis is wrong and steering is back on the table. Note this would be
+  a deliberate deviation from the real duck's hardware, so it ships as a labelled experiment, not as the
+  station default.

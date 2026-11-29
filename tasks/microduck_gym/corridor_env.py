@@ -74,6 +74,11 @@ LANE_WARN_Y = HALF_W - corridor.DUCK_CLEARANCE
 """Centre of a lane wall [m]; the 0.12 m thick wall's inner face lands exactly on the lane edge."""
 
 PROP_SLOTS = ("obstacle", "crate", "tall_box", "low_block", "cylinder", "thin_post")
+
+# The ToF and camera are mounted on the head, and the sensor object does not expose its own world
+# orientation, so the sensor frame is composed from that body plus the cfg offset — which is what the
+# sensor does internally. The index is resolved by name at monitor init, not hard-coded: a duck model
+# revision that reorders bodies would otherwise silently point the "eyes" at a leg.
 """The six interchangeable objects. Names are fixed by upstream; only their contents vary."""
 
 PARK_X = -(HALF_L + 1.0)
@@ -572,7 +577,17 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             # the nearest placed prop. A crash with no prop within touching distance is a false positive.
             "speed_sum": 0.0,
             "speed_n": 0,
+            "reset_ret": [], "reset_gap": [], "reset_far": [], "reset_tot": [],
+            "corr_n": 0, "corr_sx": 0.0, "corr_sy": 0.0,
+            "corr_sxx": 0.0, "corr_syy": 0.0, "corr_sxy": 0.0,
+            "seen_rate_sum": 0.0, "seen_rate_n": 0,
+            "tof_cos_sum": 0.0,
+            "tof_up_sum": 0.0,
+            "tof_height_sum": 0.0,
+            "tof_n": 0,
             "crash_y": [],
+            "crash_tof_nearest": [],
+            "crash_tof_rays": [],
             "finish_t": [],
             "exit_y_n": 0,
             "exit_x_n": 0,
@@ -595,6 +610,18 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             [math.hypot(corridor.PROPS[SLOT_ASSET_FOOTPRINT[s][0]]["x"] / 2.0, corridor.PROPS[SLOT_ASSET_FOOTPRINT[s][0]]["y"] / 2.0) for s in PROP_SLOTS],
             device=env.device,
         )
+        names = [str(n) for n in env.scene["robot"].data.body_names]
+        st["head_idx"] = next((i for i, n in enumerate(names) if "head" in n.lower()), 0)
+        tof0 = env.scene["head_tof"]
+        if not st.get("head_announced"):
+            # Printed because a wrong body index makes every number below it look like an answer. The
+            # fallback of 0 is trunk_base, whose origin sits ~5 cm off the floor; a "sensor height" of
+            # 0.02 m is that fallback, not a head.
+            print(f"[corridor] bodies={names}")
+            print(f"[corridor] ToF mount body index {st['head_idx']} ({names[st['head_idx']]}) — "
+                  f"used only if the sensor does not report its own frame")
+            print(f"[corridor] head_tof data attrs={[a for a in dir(tof0.data) if not a.startswith('_')]}")
+            st["head_announced"] = True
         env._corridor_stats = st
 
     x = env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]
@@ -615,6 +642,45 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         st["reach_seen"] = st.get("reach_seen", torch.zeros_like(st["reached"])).clone()
         st["reach_seen"] |= fresh_reach
 
+    # Where the duck's eyes actually point. The ToF offset quaternion is a ~110-degree rotation about +Y,
+    # which is not obviously "forward", and the probe already recorded distances saturating at
+    # max_distance with a cone dead ahead. Hit positions are not available — upstream restricts the
+    # sensor's data_types to the two depth keys the real VL53L5CX reports, and adding a third would widen
+    # `sensor.observation` and break every checkpoint — so the axis is computed from the sensor's own
+    # world transform instead: rotate the camera's local -Z and dot it with the duck's facing direction.
+    # +1 means straight ahead, -1 means the duck is being driven by a rear-view sensor.
+    try:
+        tof = env.scene["head_tof"]
+        from isaaclab.utils.math import quat_apply, quat_mul
+        n = env.num_envs
+        q_off = torch.tensor(list(tof.cfg.offset.rot), device=env.device).expand(n, 4)
+        p_off = torch.tensor(list(tof.cfg.offset.pos), device=env.device).expand(n, 3)
+        # Prefer the sensor's own world frame when it exposes one; composing from the mount body is the
+        # fallback, and the fallback is only trustworthy if the body index is right.
+        # `quat_w_world` — not `quat_w`. Asking for the wrong attribute and silently falling back to the
+        # mount body is how this measurement first reported the eyes pointing backwards: the fallback body
+        # was trunk_base, and the articulation has no body named head at all (it has neck, neck_pitch_1
+        # and jaw_soft), so the name lookup had nothing to find.
+        own_q = getattr(tof.data, "quat_w_world", None)
+        own_p = getattr(tof.data, "pos_w", None)
+        if own_q is not None and own_p is not None:
+            q_head, p_head = own_q[:, :4], own_p
+        else:
+            q_head = env.scene["robot"].data.body_state_w[:, st["head_idx"], 3:7]
+            p_head = env.scene["robot"].data.body_state_w[:, st["head_idx"], :3]
+        q_sens = quat_mul(q_head, q_off)
+        axis = quat_apply(q_sens, torch.tensor([0.0, 0.0, -1.0], device=env.device).expand(n, 3))
+        fwd = quat_apply(env.scene["robot"].data.root_state_w[:, 3:7],
+                         torch.tensor([1.0, 0.0, 0.0], device=env.device).expand(n, 3))
+        st["tof_cos_sum"] += float((axis * fwd).sum(dim=-1).mean())
+        st["tof_up_sum"] += float(axis[:, 2].mean())
+        st["tof_height_sum"] += float((p_head + quat_apply(q_head, p_off))[:, 2].mean())
+        st["tof_n"] += 1
+    except Exception as exc:  # noqa: BLE001
+        if not st.get("tof_view_warned"):
+            print(f"[corridor] tof axis unavailable: {exc}")
+            st["tof_view_warned"] = True
+
     # Nearest placed prop, surface to surface. Slots are the six obstacle assets; the walls are excluded
     # on purpose — lane_exit already counts those, and mixing them in would make a wall graze look like
     # a prop hit, which is the exact confusion these numbers exist to rule out.
@@ -625,15 +691,104 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
     surface_gap = (
         (duck_pos[:, None, :] - prop_pos).norm(dim=-1) - st["radii"].unsqueeze(0)
     ).min(dim=1).values
+    # Does the sensor report props at all? The axis maths above says the optics point backwards and up,
+    # but the number that settles the crash rate is whether the duck's nearest valid return tracks the
+    # nearest real prop. Sampling both and correlating them is honest about conventions: no hit positions
+    # are needed, and if the answer is "not at all" then 200 or 2,000 iterations of training cannot fix it.
+    # Only steps with at least one valid return are counted, since a step with no return carries no
+    # information rather than information about free space.
+    try:
+        tof = env.scene["head_tof"]
+        rng = tof.observation
+        ok = (
+            torch.isfinite(rng)
+            & (rng >= tof.cfg.randomization.minimum_distance)
+            & (rng <= tof.cfg.max_distance)
+        )
+        seen_any = ok.flatten(1).any(dim=1)
+        near_valid = torch.where(ok, rng, torch.full_like(rng, float("inf"))).flatten(1).amin(dim=1)
+        if int(st["steps"][0]) % 8 == 0:
+            sel = seen_any & (near_valid < float("inf"))
+            if bool(sel.any()):
+                # Named `gaps`/`rets`, not x/y. A previous version used x here, which shadowed the
+                # lane-local `x` this function had already computed, and eight lines later
+                # `torch.maximum(st["max_x"], x)` died with "size of tensor a (8) must match tensor b (5)"
+                # — eight envs against five selected rows. The error message named a different line from
+                # the one at fault, which is the standard reward-term hazard: they share one namespace.
+                gaps = surface_gap[sel]
+                rets = near_valid[sel]
+                st["corr_n"] += int(sel.sum())
+                st["corr_sx"] += float(gaps.sum())
+                st["corr_sy"] += float(rets.sum())
+                st["corr_sxx"] += float((gaps * gaps).sum())
+                st["corr_syy"] += float((rets * rets).sum())
+                st["corr_sxy"] += float((gaps * rets).sum())
+        st["seen_rate_sum"] += float(seen_any.float().mean())
+        st["seen_rate_n"] += 1
+        # Convention-free version of "does the duck see its obstacles". Reasoning about camera quaternion
+        # conventions produced two opposite answers in ten minutes, so ask instead what the sensor reads on
+        # the first step after a reset — a moment whose geometry is guaranteed by the launch-pocket rule,
+        # which refuses any prop whose near edge is closer than 0.8 m to the start line. If the nearest
+        # return at that moment is around the sensor's own height above the floor rather than around the
+        # distance to the nearest prop, the observation is describing the ground, not the course.
+        if bool(st.get("fresh_reset", torch.zeros_like(seen_any)).any()):
+            rows0 = st["fresh_reset"].nonzero().flatten()
+            # How far the sensor's information reaches at that moment. If essentially every return is
+            # inside half a metre, the observation describes a disc of floor around the duck's feet and
+            # says nothing about the course a participant just authored — and neither reward shaping nor
+            # more iterations can fix an observation that does not contain the thing being avoided.
+            far = (ok & (rng > 0.6)).flatten(1).sum(dim=1)
+            tot = ok.flatten(1).sum(dim=1)
+            st["reset_far"] += far[rows0].tolist()
+            st["reset_tot"] += tot[rows0].tolist()
+            st["reset_ret"] += near_valid[rows0].tolist()
+            st["reset_gap"] += surface_gap[rows0].tolist()
+            st["fresh_reset"] = torch.zeros_like(st["fresh_reset"])
+    except Exception:  # noqa: BLE001
+        pass
+
     fresh_crash = st["crashed"] & ~st.get("crash_seen", torch.zeros_like(st["crashed"]))
     if bool(fresh_crash.any()):
         rows = fresh_crash.nonzero().flatten()
         y_at = (duck_pos[rows, 1] - env.scene.env_origins[rows, 1]).abs()
         st["crash_y"] += y_at.tolist()
         st["crash_gap"] += surface_gap[rows].tolist()
+        # What the policy could see at that instant, from its own sensor and its own validity rule
+        # (`tof_ranges_and_validity`): a return outside [minimum_distance, max_distance] is not free space,
+        # it is no information at all. Pairing this with the true gap above answers the question the crash
+        # rate raises — a duck that cannot see a cone until it is inside it cannot route around one, and no
+        # number of training iterations fixes that.
+        try:
+            tof = env.scene["head_tof"]
+            rng = tof.observation
+            ok = (
+                torch.isfinite(rng)
+                & (rng >= tof.cfg.randomization.minimum_distance)
+                & (rng <= tof.cfg.max_distance)
+            )
+            big = torch.full_like(rng, float("inf"))
+            near = torch.where(ok, rng, big).flatten(1).min(dim=1).values
+            st["crash_tof_nearest"] += near[rows].tolist()
+            st["crash_tof_rays"] += ok.flatten(1).sum(dim=1)[rows].tolist()
+        except Exception as exc:  # noqa: BLE001
+            if not st.get("tof_warned"):
+                print(f"[corridor] head_tof forensics unavailable: {exc}")
+                st["tof_warned"] = True
         st["crash_seen"] = st.get("crash_seen", torch.zeros_like(st["crashed"])).clone()
         st["crash_seen"] |= fresh_crash
-    st["max_x"] = torch.maximum(st.get("max_x", torch.zeros_like(x)), x)
+    # Shape-checked, and the check earned its keep: this line raised `size of tensor a (8) must match
+    # tensor b (5)` when a later block in this same function shadowed `x` with a filtered subset. The
+    # message named *this* line, not the offending one eight lines above it, which is what sharing one
+    # function namespace between eight stats blocks looks like. Kept as a guard after the rename because a
+    # monitor that silently keeps a stale buffer reports a plausible wrong best_x forever.
+    mx = st.get("max_x")
+    if mx is not None and mx.shape != x.shape:
+        if not st.get("shape_warned"):
+            print(f"[corridor] max_x buffer {tuple(mx.shape)} vs positions {tuple(x.shape)} "
+                  f"(env.num_envs={env.num_envs}); reallocating")
+            st["shape_warned"] = True
+        mx = None
+    st["max_x"] = torch.maximum(mx if mx is not None else torch.zeros_like(x), x)
     try:
         st["speed_sum"] += float(env.scene["robot"].data.root_lin_vel_w.torch[:, :2].norm(dim=-1).mean())
         st["speed_n"] += 1
@@ -699,6 +854,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         st["exited"][rows] = False
         if "crash_seen" in st:
             st["crash_seen"][rows] = False
+        st.setdefault("fresh_reset", torch.zeros_like(st["exited"]))[rows] = True
         if "reach_seen" in st:
             st["reach_seen"][rows] = False
         st["exit_y_seen"][rows] = False
@@ -749,6 +905,47 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
                 f"  crash_forensics: n={len(gaps)} median_gap={gaps[len(gaps) // 2]:+.2f}m "
                 f"no_contact={far} ({100.0 * far / len(gaps):.0f}%) median_|y|={ys[len(ys) // 2]:.2f}m"
             )
+            if st["reset_ret"]:
+                rr = sorted(r for r in st["reset_ret"] if r < float("inf"))
+                gg = sorted(st["reset_gap"])
+                line += (
+                    f"  at_spawn_sensor: n={len(st['reset_ret'])}"
+                    f" median_return={rr[len(rr) // 2] if rr else float('inf'):.2f}m"
+                    f" median_true_gap={gg[len(gg) // 2]:.2f}m"
+                    f" returns_missing={sum(1 for r in st['reset_ret'] if r == float('inf'))}"
+                    f" rays_beyond_0.6m={sum(st['reset_far'])}/{max(1, sum(st['reset_tot']))}"
+                )
+            if st["corr_n"] > 2:
+                # Pearson r between true prop gap and the sensor's nearest valid return, over sampled
+                # steps. ~0 means the observation says nothing about where the props are.
+                n = st["corr_n"]
+                cov = st["corr_sxy"] / n - (st["corr_sx"] / n) * (st["corr_sy"] / n)
+                vx = st["corr_sxx"] / n - (st["corr_sx"] / n) ** 2
+                vy = st["corr_syy"] / n - (st["corr_sy"] / n) ** 2
+                r = cov / (vx * vy) ** 0.5 if vx > 1e-9 and vy > 1e-9 else float("nan")
+                line += (
+                    f"  sensor_prop_corr: r={r:+.2f} (n={n})"
+                    f" frames_with_any_return={100.0 * st['seen_rate_sum'] / max(1, st['seen_rate_n']):.0f}%"
+                )
+            if st["tof_n"]:
+                line += (
+                    f"  tof_axis: cos(ahead)={st['tof_cos_sum'] / st['tof_n']:+.2f}"
+                    f" up={st['tof_up_sum'] / st['tof_n']:+.2f}"
+                    f" height={st['tof_height_sum'] / st['tof_n']:.2f}m"
+                )
+            if st["crash_tof_nearest"]:
+                # A `blind` crash is one where the sensor's nearest valid return was more than 0.3 m away
+                # while a prop was physically touching the duck — the duck drove into something its own
+                # observation did not report. `no_return` counts crashes with zero valid rays at all.
+                seen = st["crash_tof_nearest"]
+                blind = sum(1 for s, g in zip(seen, gaps) if s > 0.30 or s != s)
+                no_return = sum(1 for s, v in zip(seen, st["crash_tof_rays"]) if v == 0)
+                finite = sorted(s for s in seen if s < float("inf"))
+                med = finite[len(finite) // 2] if finite else float("nan")
+                line += (
+                    f"  crash_tof: median_nearest={med:.2f}m blind={blind} ({100.0 * blind / len(gaps):.0f}%)"
+                    f" no_return={no_return}"
+                )
         if st["arrival_times"]:
             # The episode-length decision is made from these two numbers and nothing else: if p95
             # arrival is near episode_length_s, the clock is clipping finished runs and the arrival
