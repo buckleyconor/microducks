@@ -92,6 +92,11 @@ make gui-course SAVE=/data/lab/courses/starter.json   # open the editor, leave a
 make gui-play                                          # confirm the viewport still draws, then close it
 ```
 
+While the editor is open, press **MicroDuck Gym → Validate course** and **MicroDuck Gym → Course summary**.
+Two dialogs with readable text is the whole authoring path working; the app starting is not the check. If the
+menu is missing, `AUTOTEST=1 ./scripts/gui-course.sh` will name the failure, and §6 (JSON authoring) is the
+fallback rather than a fight with Kit in front of a queue.
+
 If the viewport is not drawing, stop and use §6 (degraded mode) rather than improvising fixes with
 participants waiting.
 
@@ -127,6 +132,24 @@ VRAM that never drops back toward zero between blocks means a session leaked; re
 8. When it crashes, which it will about half the time, that is the lesson rather than the failure. One
    line, no apologising: "it never saw that trash can — its sensor stops at half a metre, so no amount of
    training could teach it to avoid something it was never told about. Observation bounds policy."
+
+### Where the buttons are, and the two things they will ask about
+
+The editor's verbs are in the **menu bar** (`MicroDuck Gym`), not in a side panel — this image cannot paint a
+floating omni.ui window at all, and the menu plus dialogs is the surface that works (`notes/STATE.md`). Say
+where to look before they start hunting. It opens looking down the lane, which is the view to lay a course out
+in; *View: overhead, whole lane* goes back there if the camera wanders.
+
+- **"The drawers came apart when I moved them."** Nothing broke: they clicked a sub-mesh and the gizmo moved
+  the cabinet away from its wheels. *MicroDuck Gym → Re-select last prop for the gizmo*, then drag again. The
+  editor also re-selects the whole prop after every placement from the slot menus.
+- **"There are objects outside the course."** There are not any more — the 21 prop variants the scene has to
+  keep alive (deleting them changes the observation width and breaks checkpoint loading) are hidden, so what is
+  on screen is the course.
+- **Kerb height, if someone measures it.** The editor draws an 0.18 m wall; the simulator runs 0.30 m. Walls
+  stop nothing in either case, but the wall is a ToF ray target, so the simulator keeps the height the frozen
+  policies were trained behind. Authoring may look different from the run; the run may not differ from what its
+  grader learned.
 
 ## 4b. What a course is scored on
 
@@ -178,10 +201,12 @@ seed next to the numbers, so a score challenged at 8pm can be re-run at 9pm.
 ## 5. Command card
 
 ```bash
-# authoring
-# PANEL DOES NOT DISPLAY on this image (omni.ui windows construct, report visible=True, and never map --
-# notes/STATE.md has the frames). Its logic is tested and green; its surface is not. Use the JSON path.
-make gui-course OPEN=/data/lab/courses/jane.json SAVE=/data/lab/courses/jane.json MINUTES=12  # broken
+# authoring -- native viewport, verbs in the MicroDuck Gym menu bar (validated 2026-11-29: menu host
+# installs, dialogs render and dismiss, drag reads back to 0.0 m, save refuses an illegal course, and the
+# saved file reloads and validates). The floating panel that used to be here cannot paint on this image;
+# do not go looking for it, and do not re-add it.
+make gui-course OPEN=/data/lab/courses/jane.json SAVE=/data/lab/courses/jane.json MINUTES=12
+AUTOTEST=1 ./scripts/gui-course.sh        # same path, driven and asserted, ~2 min, no eyes needed
 # proven authoring path: edit the JSON, preview it against the validator, then score it
 python3 scripts/course-score.py preview --course-file /data/lab/courses/jane.json
 
