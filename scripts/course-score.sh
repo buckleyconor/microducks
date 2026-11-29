@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Score one participant's course end to end: legality + difficulty preview, a scored rollout against a
+# fixed checkpoint, and a number they can be ranked on.
+#
+#   ./scripts/course-score.sh jane /data/lab/courses/jane.json --block B3
+#   ./scripts/course-score.sh baseline --seed-derived            # the reference lane, for comparison
+#
+# Two stages on purpose. The preview runs the validator before any GPU time is spent, so a participant
+# who placed a prop in the launch pocket hears it in one second rather than after a 17-minute training
+# run that refuses to load the course. The card runs afterwards and is computed only from measured
+# numbers, because the honest headline for this station (the duck arrives about once in eight and cannot
+# see the props it hits — notes/TOF-MOUNT.md) is a claim we have to be able to re-run, not narrate.
+#
+# NB: never run this while another participant is training on the station. The rollout is a `play`
+# session: it does not kill their run, it just slows it down and slows itself down, and a score measured
+# under contention is not the score.
+set -uo pipefail
+
+NS="${NS:-microduck-gym}"
+K="microk8s kubectl -n $NS"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+
+WHO="${1:-anonymous}"; shift || true
+COURSE=""
+SEED_DERIVED=0
+BLOCK="-"
+# The leaderboard number must come from one fixed policy, not from each participant's own run — otherwise
+# a course's score is partly the participant's training luck, and two courses are not comparable. Point
+# CORRIDOR_HOUSE_CKPT at the shipped reference policy on event day; `auto` (newest checkpoint) is for
+# development, where "newest" is exactly what you want to grade against.
+CKPT="${CORRIDOR_HOUSE_CKPT:-auto}"
+ENVS=8
+SECS=180
+SEED=7
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --block) BLOCK="$2"; shift 2 ;;
+    --ckpt) CKPT="$2"; shift 2 ;;
+    --envs) ENVS="$2"; shift 2 ;;
+    --secs) SECS="$2"; shift 2 ;;
+    --seed) SEED="$2"; shift 2 ;;
+    --seed-derived) SEED_DERIVED=1; shift ;;
+    *) COURSE="$1"; shift ;;
+  esac
+done
+
+if [ -z "$COURSE" ] && [ "$SEED_DERIVED" = 0 ]; then
+  echo "usage: $0 <who> <course.json on the PVC> [--block B3] | $0 <who> --seed-derived"
+  exit 2
+fi
+
+# ---------------------------------------------------------------- 1. legality + difficulty, before GPU
+if [ -n "$COURSE" ]; then
+  echo "== stage 1: is the course legal, and how hard does the validator think it is"
+  LOCAL=/tmp/course-score-$$.json
+  if ! $K exec deploy/station -- cat "$COURSE" > "$LOCAL" 2>/dev/null || [ ! -s "$LOCAL" ]; then
+    echo "   cannot read $COURSE from the station — wrong path, or the file was never saved"
+    rm -f "$LOCAL"; exit 1
+  fi
+  if ! CORRIDOR_TASKS_PATH="$HERE/../tasks" python3 "$HERE/course-score.py" preview --course-file "$LOCAL"; then
+    echo
+    echo "   refusing to score an illegal course: the simulator would refuse to load it too, and a"
+    echo "   training run against it fails 17 minutes later with the same sentence you just got."
+    rm -f "$LOCAL"; exit 1
+  fi
+  rm -f "$LOCAL"
+else
+  echo "== stage 1 skipped: seed-derived reference lane (no course file to validate)"
+fi
+
+# ---------------------------------------------------------------- 2. measured rollout + the record row
+echo
+echo "== stage 2: scored rollout (this is the slow part, ~$((SECS / 60 + 3)) min including Kit boot)"
+# Named out loud because it is the fairness of the whole exercise: every course on the board is graded by
+# this one policy, so a score ranks courses rather than training runs.
+if [ "$CKPT" = "auto" ]; then
+  echo "   reference policy: NEWEST checkpoint (development mode — not a leaderboard grading policy)"
+else
+  echo "   reference policy: $CKPT"
+fi
+OUT=$(COURSE="$COURSE" "$HERE/log-result.sh" "$WHO" ${COURSE:+--course "$COURSE"} \
+        --ckpt "$CKPT" --envs "$ENVS" --secs "$SECS" --seed "$SEED" ${BLOCK:+--block "$BLOCK"} 2>&1)
+echo "$OUT" | tail -20
+
+LINE=$(printf '%s\n' "$OUT" | grep -a '\[corridor\]' | tail -1)
+if [ -z "$LINE" ]; then
+  echo "   no [corridor] line: the rollout died or no episode closed. See /data/lab/logs/corridor-eval.log"
+  exit 1
+fi
+
+# ---------------------------------------------------------------- 3. the card
+# Fields are cut on '=' rather than grepped for digits. `p95=38.9` contains a digit run that `grep -o`
+# happily returns as 95, and `median_x=-0.41m` needs the minus sign kept; both of those mistakes were made
+# once already and each produced a plausible wrong number rather than an error.
+field() { printf '%s\n' "$LINE" | tr ' ' '\n' | grep -a "^$1=" | head -1 | cut -d= -f2- | tr -d 'm%s/'; }
+BEST=$(field best_x); ARR=$(field arrived); CRASH=$(field crashed); EXIT=$(field lane_exit)
+MED=$(field median_finish_or_death)
+if [ -z "$BEST" ] || [ -z "$ARR" ] || [ -z "$CRASH" ]; then
+  echo "   could not parse the rollout line; fields missing (best_x=$BEST arrived=$ARR crashed=$CRASH)"
+  exit 1
+fi
+echo
+python3 "$HERE/course-score.py" card --who "$WHO" --block "$BLOCK" \
+  --best-x "$BEST" --arrived "${ARR%\%}" --crashed "${CRASH%\%}" \
+  --lane-exit "$(printf '%s' "${EXIT:-0}" | tr -d '%')" \
+  ${MED:+--median-s "$MED"}
+echo
+echo "   row written to /data/lab/results.csv (course + checkpoint + seed travel with the numbers)"

@@ -12,7 +12,7 @@ K                 := microk8s kubectl
 PROFILE           ?= station-full          # station-full = 4096 envs (D6); station-gui = concurrent GUI
 ITERATIONS        ?= 500                    # overwritten by calibration results (P3)
 
-.PHONY: registry image station corridor corridor-task corridor-eval corridor-train check shell tb services svc-check offline-check mirror train calibrate lint mempool backup help knob-check
+.PHONY: registry image station corridor corridor-task corridor-eval corridor-train check shell tb services svc-check offline-check mirror train calibrate lint mempool backup help knob-check course-score
 
 help:
 	@echo "make registry   deploy/refresh the in-cluster image registry (D7)"
@@ -114,6 +114,9 @@ task-sync: ## assert the pod's tasks/ matches this repo (a stale mount trains ye
 
 knob-check: ## assert CORRIDOR_* knobs actually reach the pod (a dropped knob looks like a working run)
 	@./scripts/knob-forward-check.sh
+
+course-score: ## score one participant course: legality preview, rollout, and a number to rank on
+	@./scripts/course-score.sh "$(WHO)" $(if $(COURSE),$(COURSE),--seed-derived) $(if $(BLOCK),--block $(BLOCK))
 
 results: ## show the results table the event claims rest on (PVC /data/lab/results.csv; no `column` in the image)
 	@$(K) -n $(NS) exec deploy/station -- bash -lc 'cat /data/lab/results.csv' 2>/dev/null | grep -v Defaulted

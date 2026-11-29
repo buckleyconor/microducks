@@ -20,8 +20,17 @@ One participant group, ~30 minutes wall clock, in three parts:
 
 The lane is fixed by design (D10): 5.0 m long, 1.2 m wide. Walls cost reward as the duck encroaches on
 them and end the episode if its shell crosses the line; props end it on contact. Both are rules, not
-barriers — see the physics note in §7 — and success is one bit: the duck reached B. That is the number
-on the leaderboard.
+barriers — see the physics note in §7.
+
+**What participants compete on, and what not to promise.** Not arrival. On this chassis the duck's head
+sensor does not report the props it collides with: measured median nearest return at spawn is 0.28 m while
+the nearest prop is 0.90 m away, and 88% of returns land inside 0.6 m (`notes/TOF-MOUNT.md`, reproducible
+in one command). A duck trained for a full block reaches B on roughly one episode in eight and ends about
+half its episodes by hitting something. That is not a broken station — it is the measured behaviour of a
+robot whose observation does not contain the thing it has to avoid, and the activity is built around it:
+**a course's score is how badly it made that duck do, on a layout that still passes validation.** Say it
+that way from the start. "Watch your duck learn to avoid your props" is a promise this station cannot keep,
+and an audience notices inside thirty seconds.
 
 ## 2. Timing arithmetic, so the training block is chosen and not hoped for
 
@@ -35,6 +44,11 @@ Measured on this station (DC-96Q vGPU slice, 2,048 envs, corridor task):
   numbers are *different tasks* and do not transfer. Don't reuse them for the corridor budget.
 * Startup (Kit boot + scene build + newton compile) is **90–150 s** and is not part of the 15–18
   minutes. `train-warm.sh` reports s/iter against *completed* iterations for exactly this reason.
+* **Never train with `CORRIDOR_FORENSICS=1`.** The diagnostic blocks in the monitor run on every step of
+  every environment. Measured on a 2,048-env corridor run: **7.33 s/iter with forensics against ~4.9**
+  without — 16 minutes becomes 25, and 25 does not fit the block. `corridor-eval.sh` turns them on by
+  default (a scored rollout has no agenda to keep); training must not. `make knob-check` tells you whether
+  it is sitting exported in your shell.
 
 So: `ITERS=200` for an 18-minute block, `ITERS=160` for 15, and tell participants the curve will
 move for the first minute before the iteration counter appears.
@@ -86,8 +100,9 @@ VRAM that never drops back toward zero between blocks means a session leaked; re
 1. "This is a 5-metre lane, 1.2 m wide, walls on both sides. Your duck starts at A and has to reach
    B. You place the props; you cannot move the walls."
 2. "Nothing here pushes the duck. Touch a prop and the run ends; drift into a wall and it costs you,
-   then the run ends. So the duck has to *route* through your course — the gap you leave is the line
-   it has to hit. A wall of trash cans with no gap is not a barrier, it is a wall of dead ends."
+   then the run ends. Here is the catch, and it is the interesting part: the duck's depth sensor sits 13 cm
+   off the floor and its returns stop at about half a metre. It does not see your traffic cone until it is
+   inside it. You are not designing a maze it can read — you are designing what it discovers by touch."
 3. "Green means passable: a duck that needs 30 cm of room can get from A to B. If it's red, the
    message tells you which prop is the problem and what to do about it — that message is produced by
    the same code the simulator uses, so it is not an opinion."
@@ -97,8 +112,44 @@ VRAM that never drops back toward zero between blocks means a session leaked; re
 6. During training: point at the TensorBoard curve, and say out loud what the axes are. Reward is
    metres progressed minus encroachment on the walls and the odd crash; the arrival term is the one
    that matters.
-7. On the run: state the score before the video, not after — `arrived=%`, crashes, lane exits,
-   median time.
+7. On the run: run `./scripts/course-score.sh <name> <course> --block <Bn>` and read the card out —
+   how far the duck got, how it died, and the score out of 100. State the score before the video.
+8. When it crashes, which it will about half the time, that is the lesson rather than the failure. One
+   line, no apologising: "it never saw that trash can — its sensor stops at half a metre, so no amount of
+   training could teach it to avoid something it was never told about. Observation bounds policy."
+
+## 4b. What a course is scored on
+
+Two numbers, because they answer two different questions, and conflating them is how a leaderboard ends up
+ranking luck.
+
+**Before training — the preview.** `course-score.sh` stage 1 runs the validator and reports the route
+length, the tightest gap on the A→B line, and the margin over the duck's clearance, with a verdict
+(needle / tight / open). It is computed by `tasks/microduck_gym/corridor.py`, the same code that decides
+green-or-red and the same code the simulator refuses illegal courses with, so the preview can't disagree
+with the light. It costs about a second and catches launch-pocket violations before anyone spends 17
+minutes finding out.
+
+**After training — the card.** Measured on a scored rollout of that course:
+
+```
+score = 100 × ( 0.60·(1 − progress) + 0.25·crashed + 0.10·lane_exit + 0.05·(1 − arrived) )
+```
+
+`progress` is how far the duck's nose got as a fraction of the lane; the three rates come from the same
+rollout. Sixty percent on where it got to, because that is what a good course should control; twenty-five
+on whether it hit something; ten on whether it left the lane; five on finishing at all, so a course that
+lets the duck through still scores poorly even when it dies on the clock. Nothing is tuned per event and a
+facilitator can explain it in one breath while the video plays.
+
+**One reference policy for everybody.** Courses are graded by the same checkpoint — set
+`CORRIDOR_HOUSE_CKPT` on the operator shell on event day. Grading each course with its author's own
+trained policy would rank training runs, not courses, and two participants with identical layouts would
+get different scores. Participants still train and watch their *own* duck; that's the fun part. The board
+is the house policy.
+
+Every card also lands as a row in `/data/lab/results.csv` with the course file, the checkpoint and the
+seed next to the numbers, so a score challenged at 8pm can be re-run at 9pm.
 
 ## 5. Command card
 
@@ -118,11 +169,13 @@ COURSE=/data/lab/courses/jane.json ./scripts/corridor-eval.sh auto 4 150
 make gui-play COURSE=/data/lab/courses/jane.json ENVS=2 SECS=180
 
 # score AND record the trio (course, checkpoint, seed) + the numbers, one CSV row
-./scripts/log-result.sh jane --course /data/lab/courses/jane.json --block B3
+./scripts/course-score.sh jane /data/lab/courses/jane.json --block B3          # preview, rollout, card
+./scripts/log-result.sh jane --course /data/lab/courses/jane.json --block B3   # row only
 make results                               # the whole table, on the PVC, survives pod restarts
 
 # one-liners that save the evening
 make task-sync            # is the pod running this code?
+make knob-check           # are my CORRIDOR_* settings actually reaching the pod?
 make duck-width           # measured duck collision envelope, if someone argues about clearance
 make corridor             # the passability rule's own selftest, ~1 s
 ```
@@ -160,7 +213,11 @@ Each row is something that actually happened on this build, not a hypothesis.
 | Window opens, stage empty, clicks ignored | the cfg had no visualizer applied, so `sim.is_rendering` is False and Kit's event loop never pumps | `gui-play.py`/`gui-course.py` already call `validate_launch`; if you wrote a new entry point, copy that line |
 | Run dies ~12 s in with `FileNotFoundError … default_ground_plane.usd` or similar | the offline mirror is **per task**; this task wants an asset nobody mirrored | add it to `scripts/fetch-mirror.sh`, `make mirror`, then `make offline-check` for that task |
 | `exceeded MJWarp limit` warnings in a scored run | `nconmax` too low; the sim dropped collisions | raise `sim.physics.solver_cfg.nconmax` in `corridor_env.py` and **re-score** — that run's numbers describe different physics |
-| Reward climbing, `goal_arrival` 0.00, episodes pinned at the cap | the duck can't cover 5 m inside the clock (or the start is blocked) | `CORRIDOR_EPISODE_S` (default 45 s) and `corridor-eval`'s median time; check the launch pocket before touching reward weights |
+| Reward climbing, `goal_arrival` 0.00, episodes pinned at the cap | check the launch pocket first, then whether the `arrived` termination is firing at all — upstream ships no arrival termination, which is how "all arrivals at 45.0 s" was read as a duck too slow for its own clock. True finish time measures median 19–25 s against the 45 s cap, so the clock is not the constraint | `corridor-eval` prints `finish_time:` separately from `median_finish_or_death`; only the first is a finish time. Check the pocket before touching reward weights |
+| `crashed` sits at 40–60% and no retrain moves it | expected on this chassis: the ToF reports a ~0.6 m disc of floor, so props are discovered by contact (`notes/TOF-MOUNT.md`) | score the course instead — the crash is the participant's result, not the station's failure |
+| `crash_timing: instant=…` dominating | crashes inside the first second, with the duck still at the start line, are a reset-ordering transient: props land while the duck is still at its previous position. Not driving | quote `driven=`, not the raw crash rate, as a skill measure |
+| Training takes ~25 min for 200 iterations instead of ~17 | `CORRIDOR_FORENSICS=1` leaked into the training shell; the monitor's diagnostic blocks cost ~50% per iteration at 2,048 envs | `make knob-check`, then unset it |
+| A knob you set appears to do nothing | two experiments in this repo's history were run and interpreted on a baseline that silently dropped `CORRIDOR_DEST_SPEED` / `CORRIDOR_MOUNT`, because wrappers forwarded hand-picked names | `make knob-check`; forwarding now lives in one place (`lib-corridor-env.sh`), and a wrapper that bypasses it is the bug |
 | `field_boundary` is nonzero at all | the duck's shell crossed `HALF_W − 0.0555` — the lane edge is a termination, so a nonzero rate means the policy has not learned to stay centred, not that geometry leaked | look at `wall_touch` on TensorBoard (it should be falling before `field_boundary` does); `./scripts/wall-collision-probe.py` decides whether anything is pushing the duck out |
 | "But the walls are right there in the viewport" | **nothing in this scene resolves contact against the duck except the ground.** Measured three ways: placed inside the wall geom it moves 0.017 m in three steps; placed inside the cone it stays put; yet props end ~1/3 of rollouts. Props are lethal by detection, not solid by pushback — this is upstream's design (contact = termination), and the lane's edges are rules for the same reason | do not try to fix this with USD: `PhysicsCollisionAPI`, `PhysicsMeshCollisionAPI` and a convex-hull approximation all land a geom in `mj_model` and still produce no contact. Prove it with `./scripts/wall-collision-probe.py` and `./scripts/prop-collision-control.py` before believing any asset-level claim |
 | Two different checkpoints reach the **same** `best_x` | policies do not converge on the same furthest point by coincidence; something physical is standing in the lane (this project's instance: a wall asset authored with pre-permuted axes, which lay a slab across the lane at x≈-2.15 and made every checkpoint look frozen) | compare `crashed` too — a slab was 84-91% crashes vs 16% normal — then check the wall authoring in `corridor_env.py` before believing anything about the policy |

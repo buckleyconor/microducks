@@ -66,6 +66,10 @@ FWD=$(corridor_forward_exports)
 K -n "$NS" exec deploy/station -- bash -lc "
   cd /workspace/isaaclab
   export PYTHONPATH=/data/lab-tasks CORRIDOR_FIXED=1 CORRIDOR_SEED=$SEED
+  # Forensics on for scoring, off for training: the same blocks cost ~50% more per iteration at
+  # 2,048 envs, which is the difference between a 16-minute run and a 25-minute one, and 25 does
+  # not fit the agenda. A scored rollout has no agenda, and it is where the diagnosis is wanted.
+  export CORRIDOR_FORENSICS=1
   $FWD
   ${COURSE:+export CORRIDOR_COURSE_FILE=$COURSE}
   timeout $((SECONDS_RUN + 150)) uv run --project /workspace/isaaclab --no-sync isaaclab play \\
