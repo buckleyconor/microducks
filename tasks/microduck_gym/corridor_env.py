@@ -661,6 +661,15 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             print(f"[corridor] head_tof data attrs="
                   f"{[a for a in dir(env.scene['head_tof'].data) if not a.startswith('_')]}")
             st["tof_announced"] = True
+
+        if st.get("step", 0) <= 1:
+            # Stated outside the gate, because the gate is the thing being checked. CORRIDOR_FORENSICS halves
+            # training cost when off, so it is off for training and on for scoring -- and when it failed to
+            # reach the pod, the scoring run printed episodes and mean_speed and none of the crash/spawn/sensor
+            # columns, which reads as "this policy never crashes" rather than "the measurement stopped".
+            # Two consecutive evals differed that way before it was caught by noticing which words were absent.
+            print(f"[corridor] forensics={'on' if FORENSICS else 'off'} "
+                  f"(CORRIDOR_FORENSICS={os.environ.get('CORRIDOR_FORENSICS', '<unset>')})", flush=True)
         env._corridor_stats = st
 
     x = env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]
