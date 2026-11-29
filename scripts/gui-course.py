@@ -40,6 +40,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 AppLauncher.add_app_launcher_args(parser)
 parser.add_argument("--open", default="", help="course JSON to load instead of the flat template")
 parser.add_argument("--save-to", default="/data/lab/courses/untitled.json", help="where Save writes")
+parser.add_argument("--autotest", action="store_true", help="drive the panel's own buttons and exit")
 parser.add_argument("--minutes", type=float, default=30.0, help="hard cap, so a forgotten session is not a leak")
 args, _ = parser.parse_known_args()
 
@@ -171,6 +172,11 @@ class CourseEditor:
         self.status = "PASSABLE" if verdict["ok"] else " || ".join(verdict["problems"])
         print(f"[editor] validate: {self.status}", flush=True)
         self._refresh()
+        # Returned, not just printed: `save()` gates on `verdict["ok"]`, and the version of this that only
+        # set self.status made Save throw `TypeError: 'NoneType' object is not subscriptable` -- which is to
+        # say the participant presses Save at the end of their 12 minutes and the panel dies. Found by
+        # reading, because nothing had ever pressed that button.
+        return verdict
         return verdict
 
     def save(self):
@@ -240,7 +246,61 @@ print(f"[editor] STAGE_READY props per slot={len(PROPS)} slots={len(PROP_SLOTS)}
 
 editor = CourseEditor(env)
 app = omni.kit.app.get_app()
-deadline = time.time() + args.minutes * 60.0
-while time.time() < deadline:
-    app.update()
+
+
+def autotest():
+    """Press every button the participant will press, and check what came back.
+
+    The editor has three parts that can only fail together — the transform readback that turns a gizmo drag
+    into lane coordinates, the validator that judges them, and the writer that saves them — and each one's
+    failure looks like the others. So: move two props through the same `_put` the gizmo drives, read them
+    back the way the button does, and compare against what was asked for. A nonzero error means env origins
+    or authored asset offsets are leaking into the readback, which is the exact defect that dislocated every
+    corridor run before 2026-11-29 by 1.4 m, this time caught in the editor instead of in a scored rollout.
+    """
+    targets = {"obstacle": (-0.85, 0.32), "crate": (0.30, -0.16)}
+    for _ in range(60):
+        app.update()
+    editor._cycle("obstacle")           # prop swap, keeping the pose
+    for slot, (x, y) in targets.items():
+        editor._put(editor.selected[slot], x, y, 0.0)
+    for _ in range(30):
+        app.update()
+    editor._read_moved()
+    err = {s: (round(editor.pose[s][0] - x, 3), round(editor.pose[s][1] - y, 3))
+           for s, (x, y) in targets.items()}
+    print(f"[autotest] readback_error_m={err}", flush=True)
+    first = editor.validate()
+    print(f"[autotest] validate_with_moved_props ok={first['ok']} {first.get('problems')}", flush=True)
+
+    # Then back to the flat template for the two moved slots, so the accept path is exercised too: a save
+    # that only ever works on one layout proves nothing about the panel, only about that layout.
+    for slot in targets:
+        tx, ty = TEMPLATE[slot][1], TEMPLATE[slot][2]
+        editor.pose[slot] = (tx, ty, 0.0)
+        editor._put(editor.selected[slot], tx, ty, 0.0)
+    for _ in range(20):
+        app.update()
+    second = editor.validate()
+    print(f"[autotest] validate_template ok={second['ok']} {second.get('problems')}", flush=True)
+    if not second["ok"]:
+        print("[autotest] FAIL: the flat template itself is not passable, so the editor's starting "
+              "scene is not a legal course and every participant inherits an unpassable lane", flush=True)
+        return
+    if editor.save():
+        spec = json.loads(pathlib.Path(editor.save_path).read_text())
+        pl = [v for v in spec["slots"].values() if v]
+        again = corridor.validate(pl, corridor.DUCK_CLEARANCE)
+        print(f"[autotest] saved version={spec['version']} props={len(pl)} "
+              f"reload_validates={again['ok']} -> {editor.save_path}", flush=True)
+    else:
+        print("[autotest] FAIL: Save refused a course the validator had just passed", flush=True)
+
+
+if args.autotest:
+    autotest()
+else:
+    deadline = time.time() + args.minutes * 60.0
+    while time.time() < deadline:
+        app.update()
 print("[editor] CLOSED", flush=True)

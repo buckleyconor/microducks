@@ -18,6 +18,9 @@ K="microk8s kubectl -n $NS"
 OPEN="${OPEN:-}"
 SAVE="${SAVE:-/data/lab/courses/untitled.json}"
 MINUTES="${MINUTES:-25}"
+# AUTOTEST=1 presses the panel's own buttons and exits, which is the only way this has ever been tested
+# without a human standing at the workstation.
+AUTOTEST="${AUTOTEST:-0}"
 
 "$(dirname "$0")/task-sync-check.sh" >/dev/null 2>&1 \
   || echo "[gui-course] WARNING: the pod's tasks/ differ from this repo; the editor may be old code"
@@ -30,11 +33,13 @@ if [ -n "$OPEN" ] && [ -f "$OPEN" ]; then
 fi
 
 $K exec -i deploy/station -- bash -lc 'cat > /tmp/gui-course.py' < "$(dirname "$0")/gui-course.py" 2>/dev/null
+EXTRA=""
+[ "$AUTOTEST" = "1" ] && EXTRA="--autotest"
 
 echo "editor on :0 (window 'MicroDuck course editor'); closes after ${MINUTES} min or with the app"
 $K exec deploy/station -- bash -lc "
   cd /workspace/isaaclab &&
   PYTHONPATH=/data/lab-tasks timeout $(( $(echo "$MINUTES" | cut -d. -f1) * 60 + 300 )) \\
   uv run --project /workspace/isaaclab --no-sync isaaclab -p /tmp/gui-course.py \\
-    --viz kit --save-to '$SAVE' --minutes $MINUTES ${OPEN:+--open '$OPEN'}
+    --viz kit --save-to '$SAVE' --minutes $MINUTES ${OPEN:+--open '$OPEN'} ${EXTRA}
   echo exit=\$?"
