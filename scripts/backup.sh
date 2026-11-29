@@ -43,8 +43,16 @@ echo "-- station volume essentials (props, walker checkpoint, lab data)"
 PVC=$(ls -d /var/snap/microk8s/common/default-storage/${NS}-station-data-pvc-* 2>/dev/null | head -1 || true)
 if [ -n "${PVC:-}" ]; then
   # archive only the subdirs that exist, so a fresh cluster does not fail the backup
+  #
+  # isaaclab-logs is the rsl_rl run history (/workspace/isaaclab/logs -> PVC subPath isaaclab-logs) and it
+  # was NOT in this list, which quietly hollowed out two promises: "a score challenged at 8pm can be re-run
+  # at 9pm" and the house policy's provenance. Frozen policies are *copies*, so the run dir is the only
+  # TensorBoard-event record of how each one was trained, and results.csv rows name run dirs by path. It
+  # survives a pod restart; it did not survive a lost PVC. Compression is not the reason to skip it:
+  # measured, model_*.pt gzip to 92.2% (weights do not compress) while events.out.tfevents.* go to 23.8%,
+  # so the archive costs ~1.5 GB and some CPU for a 7% ratio -- the events are where gzip earns anything.
   SUBDIRS=()
-  for d in assets-simready pretrained-checkpoints lab; do
+  for d in assets-simready pretrained-checkpoints lab isaaclab-logs; do
     [ -d "$PVC/$d" ] && SUBDIRS+=("$d")
   done
   if [ "${#SUBDIRS[@]}" -gt 0 ]; then
