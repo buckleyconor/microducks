@@ -90,7 +90,7 @@ else
     echo "   sensor mount: $TRAINED_MOUNT (read from the house ledger — the policy is graded behind the"
     echo "   ToF it was trained behind, not whatever the operator shell happens to export)"
   elif [ -n "$TRAINED_MOUNT" ] && [ "${CORRIDOR_MOUNT:-}" != "$TRAINED_MOUNT" ]; then
-    echo "   reference policy: $TRAINED_MOUNT"
+    echo "   trained behind: $TRAINED_MOUNT"
     echo "   [FAIL] CORRIDOR_MOUNT=$CORRIDOR_MOUNT but this policy was trained behind '$TRAINED_MOUNT'."
     echo "          That grades the course against a different robot than the one that was trained."
     exit 1
