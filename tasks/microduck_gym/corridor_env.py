@@ -82,6 +82,23 @@ PROP_SLOTS = ("obstacle", "crate", "tall_box", "low_block", "cylinder", "thin_po
 """The six interchangeable objects. Names are fixed by upstream; only their contents vary."""
 
 PARK_X = -(HALF_L + 1.0)
+
+
+def park_y(slot_index: int) -> float:
+    """Where an unused prop waits: out of the lane, and *not on top of the other unused props*.
+
+    Measured at 256 envs, same course, same solver settings: with props placed in the lane the run needed
+    191,815 contacts (749/env); with every slot parked it needed 486,591 (1,900/env). Parking was a single
+    point — (PARK_X, 0) for all six slots — so an empty lane stacked six rigid bodies inside each other and
+    MJWarp dutifully generated contacts for every overlapping pair, tripling the contact load and exhausting
+    the buffer. That is the actual origin of the "exceeded MJWarp limit" warnings this project repeatedly
+    blamed on the walls, and a run whose buffer is full of contacts between six parked trash cans is not
+    merely noisy, it is spending its solver budget on a pile of nothing.
+
+    Lateral separation of 1.6 m is wider than any prop footprint (the widest is the 0.7 m box) and stays
+    well inside the 14 m env spacing, so a parked prop cannot reach a neighbouring env's course.
+    """
+    return (slot_index - (len(PROP_SLOTS) - 1) / 2.0) * 1.6
 """Unused props go here, outside the lane behind the start line where the duck cannot reach them."""
 
 # How much *slack* a sampled lane must leave, on top of what the duck needs. This is the answer to a
@@ -167,7 +184,10 @@ def _draw_course(rng: random.Random, num_props: int, clearance: float):
     for i, cand in enumerate(placements):
         course[slots[i]] = cand
     for name in PROP_SLOTS:
-        course.setdefault(name, {"prop": None, "x": PARK_X, "y": 0.0, "yaw_deg": 0.0})
+        course.setdefault(
+            name,
+            {"prop": None, "x": PARK_X, "y": park_y(PROP_SLOTS.index(name)), "yaw_deg": 0.0},
+        )
     return course
 
 
@@ -232,7 +252,7 @@ def _course_poses_by_name(path: str) -> dict:
     for slot in PROP_SLOTS:
         entry = slots.get(slot)
         if entry is None:
-            poses[slot] = [PARK_X, 0.0, 0.0]
+            poses[slot] = [PARK_X, park_y(PROP_SLOTS.index(slot)), 0.0]
             continue
         prop = entry.get("prop") or SLOT_ASSET_FOOTPRINT[slot][0]
         placement = {
@@ -324,7 +344,7 @@ def reset_corridor_field(
         # sample -- the flood fill already ran once when the file was read.
         poses_by_name = _course_poses_cached(env, course_file)
         for name in _prop_prims(env):
-            row = poses_by_name.get(name, [PARK_X, 0.0, 0.0])
+            row = poses_by_name.get(name, [PARK_X, park_y(_prop_prims(env).index(name)), 0.0])
             poses[name] = torch.tensor([row] * len(ids), device=device)
     else:
         key = (num_props, clearance, fixed, seed)
