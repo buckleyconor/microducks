@@ -238,6 +238,17 @@ HOUSE=$(./scripts/house-current.sh)                     # CURRENT frozen policy 
 # minutes that are not the 17 minutes the agenda promised. It reaches the pod because corridor-train.sh
 # forwards every CORRIDOR_* (see lib-corridor-env.sh), and that claim is checked, not assumed:
 #   CORRIDOR_COURSE_FILE=/data/lab/courses/jane.json ./scripts/knob-forward-check.sh CORRIDOR_COURSE_FILE
+# Shaped fine-tune -- the version that demonstrably improves a participant's own lane (measured 2026-11-29
+# 22:31: furthest point 61% -> 98% of the lane and the first arrival on the course, 32 envs x 180 s, same
+# mount both sides). Pay for new ground only, put reachable sub-goals on the lane, keep exploring, and do
+# not train on 2,048 copies of one geometry. WARNING: this config peaked at 61.9 GiB, not the usual 31.0.
+CORRIDOR_COURSE_FILE=/data/lab/courses/jane.json CKPT=$HOUSE \
+CORRIDOR_REW_NEWGROUND=40 CORRIDOR_REW_WAYPOINT=25 CORRIDOR_REW_LIFE=-0.02 \
+CORRIDOR_REW_ARRIVAL=100 CORRIDOR_REW_FAIL=-10 CORRIDOR_REW_RISK=-2 \
+CORRIDOR_COURSE_MIX=0.25 CORRIDOR_PPO_ENTROPY=0.01 CORRIDOR_PPO_LR=1e-4 CORRIDOR_PPO_KL=0.02 \
+  ./scripts/corridor-train.sh station-gui 200
+# The old shape, left here so the difference is auditable. It made the duck go backwards: old shape, 300
+# iterations, furthest point 42% of the lane and `goal_arrival` 0.0000 in every single iteration.
 CORRIDOR_COURSE_FILE=/data/lab/courses/jane.json CKPT=$HOUSE ./scripts/corridor-train.sh station-gui 100
 # Who grades what, because participants ask: the fine-tuned checkpoint is THEIR duck and it is what the
 # viewport shows (gui-play / make watch with CKPT=<their run>). The leaderboard number is produced by the

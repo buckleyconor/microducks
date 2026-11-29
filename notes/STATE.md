@@ -931,3 +931,50 @@ Three things come out of this and none of them is what the agenda assumes.
 Also: `model_400.pt` and `model_500.pt` survive in both fine-tune dirs, so the trajectory question — does
 the fine-tune peak early and then decay into freezing — is answerable with two 6-minute scores and no
 training. That is the next experiment if someone wants the mechanism rather than the headline.
+
+## The shaped fine-tune works: 61% -> 98% of the lane, and the first arrival on a participant course
+Implemented as knobs (`CORRIDOR_REW_NEWGROUND`, `CORRIDOR_REW_WAYPOINT`, `CORRIDOR_REW_LIFE`,
+`CORRIDOR_COURSE_MIX`, `CORRIDOR_PPO_ENTROPY/LR/KL`), all defaulting to today's behaviour, then ran
+300 iterations on `participant-demo.json` off `CURRENT`: `new_ground=40/m` (and `progress` silenced rather
+than doubled), `waypoint=25` at 25/50/75%, `life=-0.02/step`, `arrival=100 fail=-10 risk=-2`,
+`course_mix=0.25`, `entropy=0.01 lr=1e-4 desired_kl=0.02`. Smoke first: 256 envs × 2 iters, `rc=0`, with
+the three shapes and `applied entropy=0.01 lr=0.0001 desired_kl=0.02` read back off a built config, not
+echoed from the shell. Two import-time traps found by that smoke run rather than by reading: `algorithm` is
+not a class attribute on a `@configclass` (upstream itself reaches for `MicroDuckPPORunnerCfg().algorithm`),
+and a print of *requested* values would have hidden exactly that.
+
+What PPO did under the new shape, quartile means over the 300 iterations:
+
+| | arrival term | arrived (termination) | time_out | collision | policy std |
+|---|---|---|---|---|---|
+| before: 300 iters, old shape | 0.0000 all the way | ~0 | 32% → 99% | 15% → 0.05% | 0.30 → 0.22 |
+| now: shaped + mixed + exploring | 0.004 → 0.28 | 0.65% → **19.8%** | 25% → 20% | 26% → 60% | 0.41 → 0.50 |
+
+Scored on the authored lane, 32 envs × 180 s, seed 7, forward mount on both sides, `course_mix` unset so
+every scoring env runs the participant's lane:
+
+| policy | arrived | furthest x | median outcome | crashed | course score |
+|---|---|---|---|---|---|
+| house `model_299.pt` | 0.0% | +0.56 m (61%) | 45.0 s (clock) | 25.7% | 35 |
+| shaped fine-tune `model_598.pt` | **0.3%** | **+2.40 m (98%)** | 16.8 s | 94.5% | 30 |
+
+So the diagnosis was right: the objective, not the iteration count. Three changes were needed together —
+pay only for new ground (remove the survive-where-you-are income), put reachable sub-goals inside the
+credit-assignment horizon, and keep exploration on (`entropy_coef` was 0.0 with `desired_kl=None`) with
+batch diversity (`course_mix=0.25`). None of them is "train longer": the earlier 300-iteration run on the
+old shape went *backwards*.
+
+Two costs, both real and both written down. **Crashing is now the dominant outcome at 94.5%** — that is the
+`fail=-10 / risk=-2` half of the bold settings talking, and it is the dial to turn back toward `-30/-4` for
+a duck that finishes rather than charges. And **the arrival that did land took 40.1 s against a 45 s cap**,
+which is the runbook's own documented trigger: "if the 95th-percentile finish time needs more than ~40 s,
+raise the commanded speed instead of the clock". A 98%-of-the-lane duck is being timed out at the line, so
+`CORRIDOR_DEST_SPEED` (or `CORRIDOR_EPISODE_S`) is the single highest-value next knob — the improvement is
+already there and the clock is what is hiding it.
+
+**VRAM, flagged because it is an event-day failure mode, not a curiosity:** the mixed run peaked at
+**61.9 GiB** against the 31.0 GiB every previous 2,048-env run used. `course_mix` puts pool courses into
+25% of envs and something about that geometry mix roughly doubles the footprint on the DC-96Q slice. It ran
+clean, but 61.9 GiB is not a number to discover in front of a queue: either lower the mix, lower
+`CORRIDOR_NCONMAX`, or re-run `make mempool` and a scored rollout on the exact event config and write the
+measured peak into the runbook before the day.
