@@ -140,4 +140,6 @@ owns (menu bar, toolbar, popup dialogs). A `ui.Window` created by a script gets 
 client area is never composited in this image — measured across `build_fn`, `parent=`, `add_child` and a
 non-disabled `dockPreference`, with Isaac Sim's own omni.ui panels rendering fine alongside. So participants
 drag props in the viewport and drive the editor from the **MicroDuck Gym menu + dialogs**, not a side panel.
-See `notes/STATE.md` for the probe evidence and `scripts/uiprobe11.py` for the working shape.
+Implemented and autotested on that shape (`MicroDuck Gym` -> six slot submenus, Validate, Summary, Save;
+`readback_error_m` 0.0 on every slot; save refuses a pocket-poking course; reload validates). See
+`notes/STATE.md` for the probe evidence and `scripts/uiprobe11.py` for the working shape.

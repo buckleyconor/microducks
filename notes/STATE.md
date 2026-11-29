@@ -653,3 +653,23 @@ a half-built dialog sits there with a dead OK button — which is precisely what
 signatures came from the shipped Python under `/isaac-sim/extscache/...`, which is readable; the mistake all
 along was coding against the venv's `_ui.pyi` stub and the internet's older examples instead of the source
 next to the runtime. `scripts/uiprobe11.py` is the rebuilt interaction: menu + dialogs, no floating window.
+
+## The editor is menu-hosted now, and it works (`a8196a7..`, autotest green)
+`scripts/uiprobe11.py` established the interaction with a human observer: dialog appears, OK dismisses it,
+menu verbs reach their handlers, and a pocket-poking course comes back refused with the validator's sentence.
+`scripts/gui-course.py` is rebuilt on that: `MicroDuck Gym` in the main window's menu bar, six slot submenus
+(four props plus `empty`), Validate / Summary / Save, verdicts in dialogs, placement still by dragging with
+the translate gizmo. Autotest: `menu_host=installed`, `variant_prims missing=0/18`,
+`readback_error_m={'obstacle': (0.0, 0.0), 'crate': (0.0, 0.0)}`, `saved version=2 props=3
+reload_validates=True`.
+
+Two more API facts, both from the shipped Python under `/isaac-sim/extscache/` rather than a stub: a menu is
+`MenuItemDescription(name=…, sub_menu=[…], onclick_fn=…)` handed to `add_menu_items(menu, name, menu_index)`,
+and `MessageDialog` neither shows itself (`show()`) nor survives being unreferenced (`PopupDialog.__del__`
+destroys it) — so a dialog the participant is reading has to be held by the editor, or it disappears mid-
+sentence. `scripts/gui-course-proof.sh` stopped checking for a window title, which would now fail a working
+editor, and asserts the menu host, six slots, non-baseline pixels, and — under `AUTOTEST=1` — the verbs.
+
+D5 is back on the table as written: native-viewport authoring, with the caveat that participants must be told
+to look at the menu bar. What is still unevaluated is whether the *lane* is legible enough on the station
+display for layout work — that is an eyes-on question, not an API one.

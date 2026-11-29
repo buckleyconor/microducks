@@ -50,7 +50,7 @@ print("[editor] KIT_UP", flush=True)
 import isaaclab_tasks  # noqa: E402,F401
 import omni.kit.app  # noqa: E402
 import copy  # noqa: E402
-import omni.ui as ui  # noqa: E402
+import omni.ui as ui  # noqa: E402,F401  (importing it initialises the UI system the menu host needs)
 from isaaclab.app.sim_launcher import validate_launch  # noqa: E402
 from isaaclab.assets import RigidObjectCfg  # noqa: E402
 from isaaclab.envs import ManagerBasedRLEnv  # noqa: E402
@@ -156,10 +156,10 @@ class CourseEditor:
                      for slot in PROP_SLOTS}
         self.selected = {slot: slot for slot in PROP_SLOTS}
         self.status = "drag props with the translate gizmo, then Validate"
-        self.prop_labels = {}
+        self._dialogs = []      # PopupDialog.__del__ destroys a dialog; a shown one must stay referenced
         for slot in PROP_SLOTS:
             self._show(slot, self.active[slot])
-        self._build_ui()
+        self._build_menu()
         self.save_path = args.save_to
 
     # -- scene ---------------------------------------------------------------
@@ -312,54 +312,123 @@ class CourseEditor:
         return True
 
     # -- ui ------------------------------------------------------------------
-    def _build_ui(self):
-        """Buttons only, on purpose.
+    def _build_menu(self):
+        """Verbs in the main window's menu bar, verdicts in dialogs, placement left to the viewport gizmo.
 
-        omni.ui 3.3.10 in this image exports `Window/Label/Button/Stack` and a `ComboBox` widget
-        whose constructor the type stubs describe as `(*args, **kwargs)`, and it has no TextField
-        class at all. The old draft of this panel called `ui.combo_box(...)` with `ui.StringItem`
-        items -- an API from an earlier omni.ui that does not exist here, discovered by reading
-        `_ui.pyi` rather than by spending a Kit session finding out. So: cycle props with a button,
-        take the save path from --save-to, and let a Label carry the verdict.
+        This replaced a floating omni.ui panel, which cannot be painted in this image. A `ui.Window` created
+        by a script gets a window-manager frame whose client area is never composited -- measured with
+        `build_fn` (a keyword `Window.__init__` accepts and then ignores), with `parent=`, with
+        `Stack.add_child`, and with a non-disabled `dockPreference` -- while Isaac Sim's own menus, tool strip
+        and content browser, which are omni.ui content, render normally right next to it. Four probes and a
+        human observer to establish that the surface has to be one Kit owns: notes/STATE.md, and
+        scripts/uiprobe{2,8,10,11}.py.
+
+        Nothing real is lost. Placement was always dragging a prop with the translate gizmo, which is Kit's
+        own UI and is measured correct down to the prim name (`Obstacle`, capital O). What the panel existed
+        for was verbs and a verdict, and a dialog shows the whole validator sentence instead of one clipped
+        label. The genuine loss is at-a-glance state -- which prop is in which slot -- so the summary and
+        validate dialogs print the course, and the parked prims mean the viewport itself is the truth.
         """
-        # `with ui.Window(...)` is how every omni.ui example on the internet writes this, and it is not what
-        # this build does: Kit's omni.ui 3.3.10 `Window` is a pybind11 `WindowHandle` subclass with no
-        # __enter__ ("object does not support the context manager protocol"), while its Stack/ScrollingFrame
-        # classes *are* context managers. `scripts/uiprobe2.py` measures that rather than trusting the stub in
-        # the venv, which is what this file was originally written against and the reason the panel never
-        # appeared. The supported shape is a build callable handed to the Window.
-        def content():
-            with ui.VStack():
-                ui.Label("Drag props with the translate gizmo, then Read moved, Validate, Save.",
-                         word_wrap=True)
-                for slot in PROP_SLOTS:
-                    with ui.HStack():
-                        ui.Label(slot, width=90)
-                        self.prop_labels[slot] = ui.Label(self.active[slot] or "empty", width=130)
-                        ui.Button("next prop", clicked_fn=lambda slot=slot: self._cycle(slot))
-                ui.Button("Read moved props", clicked_fn=self._read_moved)
-                ui.Button("Validate", clicked_fn=self.validate)
-                ui.Button("Save course", clicked_fn=self.save)
-                ui.Label(f"saves to {args.save_to}", word_wrap=True)
-                self.status_label = ui.Label(self.status, word_wrap=True)
+        import omni.kit.window.popup_dialog as popup  # noqa: E402  (post-Kit)
+        from omni.kit.menu.utils import MenuItemDescription, add_menu_items  # noqa: E402
 
-        self.window = ui.Window("MicroDuck course editor", width=520, height=560, build_fn=content)
+        self._popup = popup
+
+        slot_menus = []
+        for slot in PROP_SLOTS:
+            items = [MenuItemDescription(name=prop,
+                                         onclick_fn=lambda _s=slot, _p=prop: self._set_prop(_s, _p))
+                     for prop in PROPS]
+            items.append(MenuItemDescription(name="empty",
+                                            onclick_fn=lambda _s=slot: self._set_prop(_s, None)))
+            slot_menus.append(MenuItemDescription(name=slot, sub_menu=items))
+
+        verbs = [
+            MenuItemDescription(name="Validate course", onclick_fn=self.validate_and_report),
+            MenuItemDescription(name="Course summary", onclick_fn=self.summary),
+            MenuItemDescription(name="Save course", onclick_fn=self.save_and_report),
+            MenuItemDescription(name=f"saves to {args.save_to}", enabled=False),
+        ]
+        menu = [MenuItemDescription(name="MicroDuck Gym",
+                                    sub_menu=slot_menus + [MenuItemDescription(name="")] + verbs)]
+        try:
+            add_menu_items(menu, "MicroDuck Gym", 3)
+        except Exception as exc:  # noqa: BLE001
+            # Without the menu there is no way to commit a course, so fail loudly instead of opening a
+            # viewport that looks like a working editor.
+            raise RuntimeError(f"menu bar host failed ({type(exc).__name__}: {exc})") from exc
+        self.menu_installed = True
+        print("[editor] menu 'MicroDuck Gym' added to the main window", flush=True)
+
+    # -- dialogs -------------------------------------------------------------
+    def _dialog(self, text: str, title: str = "MicroDuck Gym"):
+        """A dialog that appears and can be dismissed.
+
+        Two things the class name does not tell you: `MessageDialog` does not show itself, and its `__del__`
+        destroys it, so a dialog that is not kept referenced dies while the participant is still reading it.
+        And `width` is the first positional argument -- passing ("title", "text") sets the width to a string,
+        the constructor dies before `_widget` exists, and the shell left on screen has a dead OK button.
+        """
+        def on_ok(dialog):
+            try:
+                dialog.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+            self._dialogs = [d for d in self._dialogs if d is not dialog]
+
+        print(f"[editor] dialog [{title}]: {text[:140]}".replace("\n", " | "), flush=True)
+        try:
+            box = self._popup.MessageDialog(width=640, message=text, title=title, ok_handler=on_ok)
+            box.show()
+            self._dialogs.append(box)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[editor] dialog failed ({type(exc).__name__}: {exc}); message above", flush=True)
+
+    def course_summary(self) -> str:
+        pl = self.placements()
+        if not pl:
+            return "empty course -- no props placed"
+        return "\n".join(f"{i + 1}. {p['prop']} at ({p['x']:+.2f}, {p['y']:+.2f})"
+                         for i, p in enumerate(pl))
+
+    def summary(self):
+        self._dialog(self.course_summary(), "Course summary")
+
+    def validate_and_report(self):
+        """The verb participants actually press. Reads the gizmo first, so a drag they just made counts."""
+        self._read_moved()
+        verdict = self.validate()
+        if verdict["ok"]:
+            d = corridor.difficulty(self.placements(), corridor.DUCK_CLEARANCE)
+            self._dialog("PASSABLE\n\n" + self.course_summary()
+                         + f"\n\ntightest gap {d['bottleneck_m']:.2f} m, margin over duck+stride "
+                           f"{d['margin_m']:+.2f} m, route length x{d['detour']:.2f}", "Validate")
+        else:
+            self._dialog("\n".join(verdict["problems"]), "Validate -- refused")
+        return verdict
+
+    def save_and_report(self):
+        if self.save():
+            self._dialog(f"Saved to {self.save_path}\n\n{self.course_summary()}", "Save")
+        else:
+            self._dialog(f"Save refused.\n\n{self.status}", "Save -- refused")
+
+    # -- slot state ----------------------------------------------------------
+    def _set_prop(self, slot: str, prop):
+        """Put a named prop, or nothing, in a slot -- keeping the position it was left at."""
+        self._read_moved()
+        self._show(slot, prop)
+        self._refresh()
+        print(f"[editor] slot {slot} -> {prop or 'empty'}", flush=True)
 
     def _cycle(self, slot):
-        """Next prop in the validated set for this slot, keeping the position it was left at."""
-        self._read_moved()
-        order = PROPS + [None]          # the last stop on the cycle is an empty slot
-        current = self.active[slot]
-        self._show(slot, order[(order.index(current) + 1) % len(order)])
-        self._refresh()
+        """Next prop in the validated set for this slot; the last stop on the cycle is an empty slot."""
+        order = PROPS + [None]
+        self._set_prop(slot, order[(order.index(self.active[slot]) + 1) % len(order)])
 
     def _refresh(self):
-        try:
-            self.status_label.text = self.status
-            for slot, label in self.prop_labels.items():
-                label.text = self.active[slot] or "empty"
-        except Exception:
-            pass
+        """No panel to repaint any more; the status string is what the dialogs quote."""
+        print(f"[editor] status: {self.status}", flush=True)
 
 
 
@@ -393,6 +462,12 @@ def autotest():
         app.update()
     # `_prim` above ran before the app had pumped a single frame, which is before Kit has composited the
     # stage and resolved prims -- it reported every variant as missing. Existence checks go after pumping.
+    if not getattr(editor, "menu_installed", False):
+        print("[autotest] FAIL: the menu host is not installed, so a participant has no way to validate "
+              "or save -- the viewport would look fine and do nothing", flush=True)
+    else:
+        print("[autotest] menu_host=installed (MicroDuck Gym in the main window's menu bar)", flush=True)
+
     missing = [variant_name(slot, prop) for slot in PROP_SLOTS for prop in PROPS
                if prop != SLOT_ASSET_FOOTPRINT[slot][0] and not editor._prim(variant_name(slot, prop))]
     print(f"[autotest] variant_prims missing={len(missing)}/{len(PROP_SLOTS) * (len(PROPS) - 1)} "
@@ -440,6 +515,12 @@ def autotest():
           f"labels={[editor.active[k] or 'empty' for k in PROP_SLOTS]}", flush=True)
     if not (n_empty == n_before - 1):
         print("[autotest] FAIL: emptying a slot did not remove exactly one prop from the course", flush=True)
+
+    # The participant-facing verbs, once each: they read the gizmo, call the validator, and open a dialog.
+    v = editor.validate_and_report()
+    print(f"[autotest] verb validate_and_report ok={v['ok']}", flush=True)
+    editor.summary()
+    print(f"[autotest] dialogs_open={len(editor._dialogs)} (each must be dismissible by OK)", flush=True)
 
     if editor.save():
         spec = json.loads(pathlib.Path(editor.save_path).read_text())
