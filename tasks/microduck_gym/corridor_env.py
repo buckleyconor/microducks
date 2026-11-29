@@ -198,6 +198,27 @@ def _draw_course(rng: random.Random, num_props: int, clearance: float):
 # because a scored rollout wants the diagnosis and has no agenda to keep; training leaves it off.
 FORENSICS = os.environ.get("CORRIDOR_FORENSICS", "0") == "1"
 
+
+# Reward weights, overridable. "The duck creeps and never arrives" is a claim about the reward shape, and
+# testing it requires the shape to be movable rather than baked. Defaults are what every run before
+# 2026-11-29 used -- including the two 600-iteration cells that came back at mean_speed 0.05 m/s with
+# arrived 0%, which is the observation that made this movable. `failure` and `goal_arrival` sit at equal and
+# opposite magnitudes (30 / -30) by default, which prices a suicidal dash at exactly the same value as
+# finishing, so the pair is moved together rather than one at a time.
+def _rew(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(f"CORRIDOR_REW_{name}", default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+REW_PROGRESS = _rew("PROGRESS", 5.0)
+REW_ARRIVAL = _rew("ARRIVAL", 30.0)
+REW_RISK = _rew("RISK", -4.0)
+REW_RATE = _rew("RATE", -5.0)
+REW_FAIL = _rew("FAIL", -30.0)
+REW_WALL = _rew("WALL", -2.0)
+
 POOL_SIZE = 256
 """Pre-validated courses kept per env-pool. See `reset_corridor_field` for why this exists."""
 
@@ -668,6 +689,8 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             # reach the pod, the scoring run printed episodes and mean_speed and none of the crash/spawn/sensor
             # columns, which reads as "this policy never crashes" rather than "the measurement stopped".
             # Two consecutive evals differed that way before it was caught by noticing which words were absent.
+            print(f"[corridor] rewards: progress={REW_PROGRESS} arrival={REW_ARRIVAL} "
+                  f"risk={REW_RISK} rate={REW_RATE} fail={REW_FAIL} wall={REW_WALL}", flush=True)
             print(f"[corridor] forensics={'on' if FORENSICS else 'off'} "
                   f"(CORRIDOR_FORENSICS={os.environ.get('CORRIDOR_FORENSICS', '<unset>')})", flush=True)
         env._corridor_stats = st
@@ -1230,7 +1253,7 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         self.episode_length_s = float(os.environ.get("CORRIDOR_EPISODE_S", "45.0"))
 
         # 5. Reward: metres along the lane, arrival, and the cost of touching anything.
-        self.rewards.progress = RewTerm(func=corridor_progress, weight=5.0)
+        self.rewards.progress = RewTerm(func=corridor_progress, weight=REW_PROGRESS)
         self.rewards.ungated_progress = None
         self.rewards.command_tracking = RewTerm(func=mdp.navigation_velocity_tracking, weight=1.0)
         self.rewards.yaw_tracking = RewTerm(func=mdp.navigation_yaw_tracking, weight=0.0)
@@ -1239,9 +1262,19 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         self.rewards.barrier_bypass = None
         self.rewards.approach = RewTerm(
             func=mdp.obstacle_approach_risk,
-            weight=-4.0,
+            weight=REW_RISK,
             params={"safety_distance": 0.15, "time_horizon": 2.0, "commanded_risk_weight": 1.0},
         )
+
+        # Upstream terms, retuned on request (see REW_* above). Only touched when actually moved, so a
+        # default run is bit-identical to every run trained before this knob existed.
+        if REW_ARRIVAL != 30.0:
+            self.rewards.goal_arrival.weight = REW_ARRIVAL
+        if REW_FAIL != -30.0:
+            self.rewards.failure.weight = REW_FAIL
+        _rate = getattr(self.rewards, "command_rate", None)
+        if REW_RATE != -5.0 and _rate is not None:
+            _rate.weight = REW_RATE
 
         # 6. Ends: arrived (upstream's goal arrival term keeps the credit), collided with a PROP,
         #    fell over, or leaked out of a lane that is supposed to have walls.
@@ -1282,7 +1315,7 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         # encroachment against a reward that ends up around +30 is firm discouragement, not a wall of
         # pain. And unlike the termination it replaces, it warns before it kills: a duck that is only
         # ever terminated for touching an edge learns to stop, and a stopped duck never arrives.
-        self.rewards.wall_touch = RewTerm(func=wall_proximity, weight=-2.0)
+        self.rewards.wall_touch = RewTerm(func=wall_proximity, weight=REW_WALL)
 
         # 7. The lane is 1.2 m wide, so 14 m of env spacing is generous; keep it, because the props
         #    parked outside the lane still belong to an env and envs must not share geometry.
