@@ -72,7 +72,7 @@ F3=$(md5sum "$OUT/frames/0003-panel.png" | cut -d' ' -f1)
 L="$OUT/editor-run.log"
 have() { [ "$(grep -ac "$1" "$L" || true)" -gt 0 ] && echo 1 || echo 0; }
 MENU=$(have "menu 'MicroDuck Gym' added")
-SLOTS=$(have "props_spawned=6")
+SLOTS=$(have "slots=6")
 STAGE=$(have "STAGE_READY")
 CTXERR=$(have "context manager protocol")
 AUTOTEST_OK=$(have "reload_validates=True")
@@ -83,7 +83,7 @@ echo "=== verdict ==="
 [ "$MENU" = 1 ] && echo "  [PASS] menu host installed — MicroDuck Gym is in the main window's menu bar" \
                 || echo "  [FAIL] no menu host: a participant would have a viewport and no way to commit a course"
 [ "$STAGE" = 1 ] && echo "  [PASS] stage built" || echo "  [FAIL] stage never built (see $L)"
-[ "$SLOTS" = 1 ] && echo "  [PASS] all six prop slots exist to drag" \
+[ "$SLOTS" = 1 ] && echo "  [PASS] stage reports all six prop slots" \
                  || echo "  [FAIL] slots missing — participants would see an empty lane"
 [ "$(md5sum "$OUT/frames/0001-panel.png" | cut -d' ' -f1)" != "$BASE" ] \
   && echo "  [PASS] frame differs from the pre-launch baseline" \

@@ -673,3 +673,27 @@ editor, and asserts the menu host, six slots, non-baseline pixels, and — under
 D5 is back on the table as written: native-viewport authoring, with the caveat that participants must be told
 to look at the menu bar. What is still unevaluated is whether the *lane* is legible enough on the station
 display for layout work — that is an eyes-on question, not an API one.
+
+## Participant feedback, and the one fix that turned out to be an observation change
+Four complaints from a first-time user of the editor, all acted on: the default view was perspective and too
+close to see the course (`_overhead_view`, `/OmniverseKit_Persp` at z=6.2, identity rotation is already
+top-down; menu verb *View: overhead, whole lane*, retried until the viewport has a camera); a drag took the
+office drawers' wheels off (clicking selects a sub-mesh — `_select` now puts the gizmo on the asset root after
+every placement, with *Re-select last prop for the gizmo* for when a click grabs a part); "objects outside the
+course" were the 21 unused variants the spawner parks beside the lane (`_hide_unused` + `MakeInvisible`; they
+cannot be deleted without changing the observation width and breaking checkpoint loading); and the walls hid
+the lane.
+
+The wall was not cosmetic, and that is the finding worth keeping. Lowering it felt like a sightline change: the
+wall resolves no contact against the duck at any height, so no height contains anything. But `head_tof`'s
+`mesh_prim_paths` covers every name in `OBSTACLE_CELLS`, **including `wall_left` and `wall_right`** — the wall
+is a ray target, so its height is in the policy's observation, right where the lane edge is decided. The frozen
+house policies were trained behind 0.30 m walls, so 0.30 stays the default for training and scoring
+(`CORRIDOR_WALL_H` is the knob), and the editor deliberately runs 0.18 because 0.30 is taller than the duck's
+measured 0.246 m envelope. Authoring may deviate because no policy runs there; a grader may not. Wanting the
+short wall in training is a re-freeze, not a relabel.
+
+Also found while testing this: `scripts/gui-course.sh` returned 0 while python was raising, because the remote
+`bash -lc` string ended in `echo exit=$?` — the wrapper's exit code was the echo's. The autotest had been
+failing inside a wrapper that reported success. It now propagates the editor's status, which is how the
+visibility failure above actually got caught the second time.

@@ -36,10 +36,15 @@ $K exec -i deploy/station -- bash -lc 'cat > /tmp/gui-course.py' < "$(dirname "$
 EXTRA=""
 [ "$AUTOTEST" = "1" ] && EXTRA="--autotest"
 
-echo "editor on :0 (window 'MicroDuck course editor'); closes after ${MINUTES} min or with the app"
+echo "editor on :0 — verbs are in the menu bar under 'MicroDuck Gym'; closes after ${MINUTES} min"
+# The remote has to exit with the editor's status, not with the status of whatever `echo` follows it. A
+# wrapper whose last command is an echo returns 0 no matter what the editor did, and the autotest failed
+# inside exactly such a wrapper while the wrapper reported success.
 $K exec deploy/station -- bash -lc "
   cd /workspace/isaaclab &&
   PYTHONPATH=/data/lab-tasks timeout $(( $(echo "$MINUTES" | cut -d. -f1) * 60 + 300 )) \\
   uv run --project /workspace/isaaclab --no-sync isaaclab -p /tmp/gui-course.py \\
     --viz kit --save-to '$SAVE' --minutes $MINUTES ${OPEN:+--open '$OPEN'} ${EXTRA}
-  echo exit=\$?"
+  rc=\$?
+  echo exit=\$rc
+  exit \$rc"

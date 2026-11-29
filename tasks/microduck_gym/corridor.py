@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 from collections import deque
 
@@ -31,7 +32,25 @@ LANE_WIDTH = 1.2                   # m, along Y; user-settled width
 HALF_L = LANE_LENGTH / 2.0
 HALF_W = LANE_WIDTH / 2.0
 WALL_THICKNESS = 0.05              # m, visual + collider thickness
-WALL_HEIGHT = 0.30                 # m, tall enough that the duck cannot hop out, short enough to see over
+WALL_HEIGHT = float(os.environ.get("CORRIDOR_WALL_H", "0.30"))
+"""m, lane wall height. Two facts about this number, and they point in opposite directions.
+
+It does not contain the duck. Nothing in this pipeline resolves contact against the duck except the ground --
+the authored wall does carry PhysicsCollisionAPI, but a duck teleported inside it stayed inside it (D12,
+notes/STATE.md) -- so no wall height keeps anything in, and the old comment on this line ("tall enough that
+the duck cannot hop out") was a claim physics never supported. Containment is the rule line at LANE_EDGE_Y
+plus the field_boundary termination; the wall exists to *show* a participant where that line is.
+
+It *is* seen by the duck, though. `head_tof`'s `mesh_prim_paths` covers every name in `OBSTACLE_CELLS`, which
+includes `wall_left` and `wall_right`, so the wall's height is part of the policy's observation: shorten it and
+the ToF fan stops returning the wall near the lane edge, which is exactly where avoidance behaviour is decided.
+That makes 0.30 the value the frozen house policies were trained behind, and the value scoring must run behind
+-- a grader is not allowed to see a different lane from the one it learned. `CORRIDOR_WALL_H=0.18` is what the
+*editor* uses, because 0.30 is taller than the duck's measured 0.246 m envelope and hid the course behind
+itself in a perspective view; that deviation belongs to authoring, where no policy is running. If the short
+wall is ever wanted for training, it is a re-freeze, not a relabel.
+"""
+
 START = (-HALF_L, 0.0)             # A
 FINISH = (HALF_L, 0.0)             # B
 LAUNCH_POCKET = 0.8                # m from the start line that must be free of props
