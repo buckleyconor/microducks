@@ -65,19 +65,36 @@ from microduck_gym.corridor_env import (  # noqa: E402
 )
 
 PROPS = list(corridor.PROPS)
-TEMPLATE = {          # a legal starting layout, so "open editor" is never an empty stage
-    "obstacle":  ("trash_can",     -0.90,  0.30),
-    "crate":     ("cardboard_box",  0.40, -0.28),
-    "tall_box":  ("bedside_table",  1.30,  0.30),
-    "low_block": ("traffic_cone",  -1.55, -0.30),
-    "cylinder":  ("trash_can",      2.10, -0.25),
-    "thin_post": ("cardboard_box",  0.00,  0.38),
+# A legal starting layout, so "open editor" is never an empty stage -- and note that it fills three of the
+# six slots. It used to fill all six, and the autotest's Validate step refused it: `traffic_cone at (-1.55,
+# -0.30) sits in the launch pocket`, i.e. every participant was inheriting a lane the station's own rule
+# rejects, and the first thing they would have seen from the Validate button was a refusal for something they
+# did not do. Six props also simply do not fit: an exhaustive search over placements in a 1.2 m lane at
+# 0.30 m clearance finds legal four-prop layouts and none at six. This one is a mild alternating weave --
+# margin +0.11 m, tightest gap 0.41 m, detour x1.14 -- so participants start somewhere passable and tighten
+# it themselves.
+TEMPLATE = {
+    "low_block": ("traffic_cone",    -1.10,  0.18),
+    "obstacle":  ("trash_can",       -0.15, -0.18),
+    "crate":     ("cardboard_box",    0.85,  0.18),
+    "tall_box":  None,
+    "cylinder":  None,
+    "thin_post": None,
 }
+
+
+# Each slot's own asset spawns under a prim name that is *not* always the slot name -- the `obstacle` slot's
+# cone lives at `{ENV_REGEX_NS}/Obstacle`, capital O, because that is what the upstream scene entry says.
+# Deriving it from the cfg rather than assuming slot == leaf is what makes the footprint prop readable: with
+# the assumption in place the panel pointed at `/World/envs/env_0/obstacle`, found nothing, moved nothing, and
+# the readback reported the pose the prop already had. The autotest caught it as a 0.7 m "readback error" on
+# exactly that slot.
+PRIM_LEAF = {}
 
 
 def variant_name(slot: str, prop: str) -> str:
     """Scene entry that shows `prop` in `slot`; the slot's own name when it already spawns that prop."""
-    return slot if prop == SLOT_ASSET_FOOTPRINT[slot][0] else f"{slot}__{prop}"
+    return PRIM_LEAF.get(slot, slot) if prop == SLOT_ASSET_FOOTPRINT[slot][0] else f"{slot}__{prop}"
 
 
 def apply_editor_mods(cfg):
@@ -93,6 +110,8 @@ def apply_editor_mods(cfg):
     corridor cfg is the one `isaaclab play` and gui-play.py already use.
     """
     cfg.scene.num_envs = 1
+    for slot in PROP_SLOTS:
+        PRIM_LEAF[slot] = getattr(cfg.scene, slot).prim_path.rstrip("/").split("/")[-1]
     # The 24 variants, spawned from the scene entries that already know how to spawn each prop.
     template = {prop: getattr(cfg.scene, entry) for prop, entry in {
         "cardboard_box": "crate", "trash_can": "low_block",
@@ -103,9 +122,17 @@ def apply_editor_mods(cfg):
         for prop, src in template.items():
             if prop == SLOT_ASSET_FOOTPRINT[slot][0]:
                 continue
+            spawn = copy.deepcopy(src.spawn)
+            # The spawn carries its own prim_path, and it is the one that actually creates the prim. Rewriting
+            # only the RigidObjectCfg's prim_path leaves every variant instantiating at the *source* asset's
+            # path, so `obstacle__trash_can` never appears in the stage: `_prim()` returns nothing, the editor
+            # silently moves nothing, and the readback reports the pose the prop already had -- which is how a
+            # 5-slot editor can appear to swap props while writing a course that never changes.
+            if getattr(spawn, "prim_path", None):
+                spawn.prim_path = f"{{ENV_REGEX_NS}}/{slot}__{prop}"
             variant = base.replace(
                 prim_path=f"{{ENV_REGEX_NS}}/{slot}__{prop}",
-                spawn=copy.deepcopy(src.spawn),
+                spawn=spawn,
                 init_state=RigidObjectCfg.InitialStateCfg(pos=(PARK_X, 0.0, 0.0)),
             )
             setattr(cfg.scene, f"{slot}__{prop}", variant)
@@ -123,8 +150,10 @@ class CourseEditor:
     def __init__(self, env):
         self.env = env
         self.stage = omni.usd.get_context().get_stage()
-        self.active = {slot: TEMPLATE[slot][0] for slot in PROP_SLOTS}
-        self.pose = {slot: (TEMPLATE[slot][1], TEMPLATE[slot][2], 0.0) for slot in PROP_SLOTS}
+        self.active = {slot: (TEMPLATE[slot][0] if TEMPLATE[slot] else None) for slot in PROP_SLOTS}
+        # Empty slots still carry a pose, which is where the prop lands when a participant cycles one in.
+        self.pose = {slot: (*(TEMPLATE[slot][1:3] if TEMPLATE[slot] else (0.6, 0.0)), 0.0)
+                     for slot in PROP_SLOTS}
         self.selected = {slot: slot for slot in PROP_SLOTS}
         self.status = "drag props with the translate gizmo, then Validate"
         self.prop_labels = {}
@@ -152,38 +181,96 @@ class CourseEditor:
             ops = xf.GetOrderedXformOps()
         ops[0].Set(Gf.Vec3d(x, y, 0.02))
         if len(ops) > 1:
-            # Yaw is best-effort. Writing the rotate op raised a UsdStage SetValueImpl exception on the very
-            # first prim this panel touched, which would otherwise kill the process during construction --
-            # i.e. a participant who never wants to rotate a prop would lose the whole session to a field that
-            # is 12% of the file. Position is what the validator's passability verdict depends on, so position
-            # is fatal and yaw is reported. If yaw matters on event day, this is the line to fix.
+            # Yaw is best-effort but expected to work: setting `ops[1]` blindly raised a UsdStage
+            # SetValueImpl exception on every prim (the second op is not necessarily a rotate op, and the
+            # value type has to match), so the attempt goes through _set_yaw and a failure is reported rather
+            # than fatal -- position is what the passability verdict depends on.
+            how = self._set_yaw(name, xf, yaw_deg)
+            if how is None:
+                print(f"[editor] yaw write refused on {name} (position only; the prop stays "
+                      f"unrotated)", flush=True)
+            elif not getattr(self, "_yaw_how_shown", False):
+                print(f"[editor] yaw written via {how}", flush=True)
+                self._yaw_how_shown = True
+
+    def _set_yaw(self, name: str, xf, yaw_deg: float):
+        """Rotate a prop, by whatever op this asset actually exposes, and report which path worked.
+
+        The first attempt here set `ops[1]` blindly and raised a UsdStage SetValueImpl exception on every
+        prop in the scene: the second ordered op is not necessarily a rotate op, and the value type has to
+        match the op's base type. So try the rotate-named op that exists with each plausible value type, and
+        only then add an op of our own.
+        """
+        for op in xf.GetOrderedXformOps():
+            if "rotate" not in op.GetOpName().lower():
+                continue
+            for value in (Gf.Vec3f(0.0, 0.0, yaw_deg), Gf.Vec3d(0.0, 0.0, yaw_deg), float(yaw_deg)):
+                try:
+                    op.Set(value)
+                    return f"existing op {op.GetOpName()} <- {type(value).__name__}"
+                except Exception:  # noqa: BLE001
+                    continue
+        for factory, value, label in ((xf.AddRotateZOp, float(yaw_deg), "AddRotateZOp+float"),
+                                      (xf.AddRotateXYZOp, Gf.Vec3f(0.0, 0.0, yaw_deg), "AddRotateXYZOp+Vec3f")):
             try:
-                ops[1].Set(Gf.Vec3f(0.0, 0.0, yaw_deg))
-            except Exception as exc:  # noqa: BLE001
-                print(f"[editor] yaw write refused on {name}: {type(exc).__name__} "
-                      f"(position only; the prop stays unrotated)", flush=True)
+                factory().Set(value)
+                return label
+            except Exception:  # noqa: BLE001
+                continue
+        return None
 
     def _show(self, slot: str, prop: str):
         """Park the variant this slot was showing, un-park the one it should show, keeping the pose."""
         x, y, yaw = self.pose[slot]
-        self._put(variant_name(slot, self.active.get(slot, prop)), PARK_X, 0.0, 0.0)
+        previous = self.active.get(slot) or prop
+        if previous:
+            self._put(variant_name(slot, previous), PARK_X, 0.0, 0.0)
         self.active[slot] = prop
+        if prop is None:
+            # Nothing in this slot. The prims are never deleted -- the observation width of the task depends
+            # on how many obstacle assets exist, and growing it breaks checkpoint loading -- so an empty slot
+            # is a prop parked outside the lane, the same trick the training sampler uses.
+            self.selected[slot] = None
+            return
         self.selected[slot] = variant_name(slot, prop)
         self._put(self.selected[slot], x, y, yaw)
 
     def _read_moved(self):
         """Pick up whatever the gizmo moved, in lane coordinates."""
         for slot in PROP_SLOTS:
+            if not self.selected[slot]:
+                continue
             prim = self._prim(self.selected[slot])
             if not prim:
                 continue
-            m = UsdGeom.Xformable(prim).ComputeLocalTransformation()
-            self.pose[slot] = (float(m[0][3]), float(m[1][3]), self.pose[slot][2])
+            # `ComputeLocalTransformation` is not in this USD build (the suggestion it raises is
+            # `GetLocalTransformation`). Reading the translate op directly is both available and a better
+            # match for what the gizmo writes -- the gizmo moves `xformOp:translate`, and that is the number
+            # the participant aimed. The matrix path is kept as a fallback for assets whose transform is a
+            # bare matrix op, because those have no translate op to read.
+            xf = UsdGeom.Xformable(prim)
+            xy = None
+            for op in xf.GetOrderedXformOps():
+                if "translate" in op.GetOpName().lower():
+                    v = op.Get()
+                    if v is not None:
+                        xy = (float(v[0]), float(v[1]))
+            if xy is None:
+                try:
+                    m = xf.GetLocalTransformation(Gf.Matrix4d())
+                    xy = (float(m[0][3]), float(m[1][3]))
+                except Exception:  # noqa: BLE001
+                    print(f"[editor] cannot read back {self.selected[slot]}; keeping its last known pose",
+                          flush=True)
+                    continue
+            self.pose[slot] = (xy[0], xy[1], self.pose[slot][2])
 
     # -- validate / save -----------------------------------------------------
     def placements(self):
         out = []
         for slot in PROP_SLOTS:
+            if not self.active[slot]:
+                continue
             x, y, yaw = self.pose[slot]
             out.append({"prop": self.active[slot], "x": x, "y": y, "yaw_deg": yaw})
         return out
@@ -207,6 +294,12 @@ class CourseEditor:
             return False
         slots = {}
         for slot in PROP_SLOTS:
+            if not self.active[slot]:
+                # JSON null, the same shape `--open` reads and the training sampler writes. Writing
+                # {"prop": null, ...} here round-tripped as a prop *named* None and crashed the validator
+                # inside its raster, two steps after Save said it had succeeded.
+                slots[slot] = None
+                continue
             x, y, yaw = self.pose[slot]
             slots[slot] = {"prop": self.active[slot], "x": round(x, 3), "y": round(y, 3),
                            "yaw_deg": round(yaw, 1)}
@@ -229,14 +322,20 @@ class CourseEditor:
         `_ui.pyi` rather than by spending a Kit session finding out. So: cycle props with a button,
         take the save path from --save-to, and let a Label carry the verdict.
         """
-        with ui.Window("MicroDuck course editor", width=520, height=560):
+        # `with ui.Window(...)` is how every omni.ui example on the internet writes this, and it is not what
+        # this build does: Kit's omni.ui 3.3.10 `Window` is a pybind11 `WindowHandle` subclass with no
+        # __enter__ ("object does not support the context manager protocol"), while its Stack/ScrollingFrame
+        # classes *are* context managers. `scripts/uiprobe2.py` measures that rather than trusting the stub in
+        # the venv, which is what this file was originally written against and the reason the panel never
+        # appeared. The supported shape is a build callable handed to the Window.
+        def content():
             with ui.VStack():
                 ui.Label("Drag props with the translate gizmo, then Read moved, Validate, Save.",
                          word_wrap=True)
                 for slot in PROP_SLOTS:
                     with ui.HStack():
                         ui.Label(slot, width=90)
-                        self.prop_labels[slot] = ui.Label(self.active[slot], width=130)
+                        self.prop_labels[slot] = ui.Label(self.active[slot] or "empty", width=130)
                         ui.Button("next prop", clicked_fn=lambda slot=slot: self._cycle(slot))
                 ui.Button("Read moved props", clicked_fn=self._read_moved)
                 ui.Button("Validate", clicked_fn=self.validate)
@@ -244,17 +343,21 @@ class CourseEditor:
                 ui.Label(f"saves to {args.save_to}", word_wrap=True)
                 self.status_label = ui.Label(self.status, word_wrap=True)
 
+        self.window = ui.Window("MicroDuck course editor", width=520, height=560, build_fn=content)
+
     def _cycle(self, slot):
         """Next prop in the validated set for this slot, keeping the position it was left at."""
         self._read_moved()
-        self._show(slot, PROPS[(PROPS.index(self.active[slot]) + 1) % len(PROPS)])
+        order = PROPS + [None]          # the last stop on the cycle is an empty slot
+        current = self.active[slot]
+        self._show(slot, order[(order.index(current) + 1) % len(order)])
         self._refresh()
 
     def _refresh(self):
         try:
             self.status_label.text = self.status
             for slot, label in self.prop_labels.items():
-                label.text = self.active[slot]
+                label.text = self.active[slot] or "empty"
         except Exception:
             pass
 
@@ -288,6 +391,12 @@ def autotest():
     targets = {"obstacle": (-0.85, 0.32), "crate": (0.30, -0.16)}
     for _ in range(60):
         app.update()
+    # `_prim` above ran before the app had pumped a single frame, which is before Kit has composited the
+    # stage and resolved prims -- it reported every variant as missing. Existence checks go after pumping.
+    missing = [variant_name(slot, prop) for slot in PROP_SLOTS for prop in PROPS
+               if prop != SLOT_ASSET_FOOTPRINT[slot][0] and not editor._prim(variant_name(slot, prop))]
+    print(f"[autotest] variant_prims missing={len(missing)}/{len(PROP_SLOTS) * (len(PROPS) - 1)} "
+          f"first={missing[:3]}", flush=True)
     editor._cycle("obstacle")           # prop swap, keeping the pose
     for slot, (x, y) in targets.items():
         editor._put(editor.selected[slot], x, y, 0.0)
@@ -297,6 +406,12 @@ def autotest():
     err = {s: (round(editor.pose[s][0] - x, 3), round(editor.pose[s][1] - y, 3))
            for s, (x, y) in targets.items()}
     print(f"[autotest] readback_error_m={err}", flush=True)
+    # The error above is not enough on its own: a slot whose prim is missing keeps its old pose silently,
+    # which looks like a wrong number rather than a no-op. Say which prim each slot is pointing at and
+    # whether the stage actually has it.
+    print("[autotest] slots_read "
+          + " ".join(f"{s2}={editor.selected[s2]}({'in stage' if editor._prim(editor.selected[s2]) else 'ABSENT'})"
+                     for s2 in targets), flush=True)
     first = editor.validate()
     print(f"[autotest] validate_with_moved_props ok={first['ok']} {first.get('problems')}", flush=True)
 
@@ -314,6 +429,18 @@ def autotest():
         print("[autotest] FAIL: the flat template itself is not passable, so the editor's starting "
               "scene is not a legal course and every participant inherits an unpassable lane", flush=True)
         return
+    # Empty slots: the cycle's last stop, and the reason it exists is that six props cannot fit this lane.
+    n_before = len(editor.placements())
+    editor._cycle("crate")                     # the button itself, not the method behind it
+    editor._show("crate", None)
+    n_empty = len(editor.placements())
+    editor._cycle("crate")
+    n_after = len(editor.placements())
+    print(f"[autotest] slots props_before={n_before} after_empty={n_empty} after_cycle={n_after} "
+          f"labels={[editor.active[k] or 'empty' for k in PROP_SLOTS]}", flush=True)
+    if not (n_empty == n_before - 1):
+        print("[autotest] FAIL: emptying a slot did not remove exactly one prop from the course", flush=True)
+
     if editor.save():
         spec = json.loads(pathlib.Path(editor.save_path).read_text())
         pl = [v for v in spec["slots"].values() if v]
@@ -323,6 +450,22 @@ def autotest():
     else:
         print("[autotest] FAIL: Save refused a course the validator had just passed", flush=True)
 
+
+if args.open:
+    # The flag existed and nothing read it, so `OPEN=... make gui-course` opened the flat template and
+    # looked like it had loaded the file. A null slot means empty, not "keep the template prop here".
+    spec = json.loads(pathlib.Path(args.open).read_text())
+    for slot, val in spec.get("slots", {}).items():
+        if slot not in PROP_SLOTS:
+            continue
+        if val is None:
+            editor._show(slot, None)
+        else:
+            editor.pose[slot] = (float(val["x"]), float(val["y"]), float(val.get("yaw_deg", 0.0)))
+            editor._show(slot, val["prop"])
+    editor._refresh()
+    print(f"[editor] opened {args.open}: {len(editor.placements())} props", flush=True)
+    editor.validate()
 
 if args.autotest:
     autotest()

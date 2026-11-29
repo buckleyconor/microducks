@@ -237,6 +237,13 @@ def validate(placements, clearance=DUCK_CLEARANCE):
                 f"{name} at ({p['x']:+.2f}, {p['y']:+.2f}) sits in the launch pocket: the duck needs "
                 f"{LAUNCH_POCKET:.2f} m clear in front of the start line, so its near edge must be at "
                 f"x >= {POCKET_LIMIT:+.2f} (it is at {x0:+.2f}). Move it down the lane.")
+    if problems:
+        # Return before the flood fill. An unknown prop is not just a bad name, it is a KeyError inside
+        # `_raster`, so a course file with a typo used to crash the editor and the training run instead of
+        # being refused with the sentence below -- and the whole point of the validator being the same call
+        # on both sides is that the participant reads a reason.
+        return {"ok": False, "problems": problems}
+
     if not path_exists(placements, clearance):
         # Name the narrowest row so the message is actionable rather than "unreachable".
         rows = {}
