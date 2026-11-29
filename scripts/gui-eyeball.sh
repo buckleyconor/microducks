@@ -4,6 +4,7 @@
 #   MODE=viz  ./scripts/gui-eyeball.sh            # current event launch path (--viz kit)
 #   MODE=none ./scripts/gui-eyeball.sh            # no visualizer flag at all
 #   MODE=fullui HOLD=180 ./scripts/gui-eyeball.sh # full-UI Kit experience + --viz kit
+#   SCRIPT=uiprobe8.py ./scripts/gui-eyeball.sh   # five windows, five widget-attachment patterns
 #
 # It runs in the foreground so the STEP banners and what you see can be correlated by eye, and it records a
 # window-listing with map state every 10 s in the background, because "I don't see it" and "the X server says
@@ -27,8 +28,17 @@ case "$MODE" in
   *) echo "MODE must be viz | none | fullui"; exit 2 ;;
 esac
 
-$K exec -i deploy/station -- bash -lc 'cat > /tmp/uiprobe5.py' < "$(dirname "$0")/uiprobe5.py" 2>/dev/null
+SCRIPT="${SCRIPT:-uiprobe5.py}"
+$K exec -i deploy/station -- bash -lc 'cat > /tmp/eyeball.py' < "$(dirname "$0")/$SCRIPT" 2>/dev/null
 
+if [ "$SCRIPT" = "uiprobe8.py" ]; then
+  echo "=== five windows are about to open, titled P1..P5 ==="
+  echo "  report ONLY which titles contain visible text, and what the text says."
+  echo "  P1 is a control and is expected to be blank; if a window shows text, its content also names the"
+  echo "  mechanism that built it, so the text and the title together are the answer."
+  echo "  Also note whether any window can be clicked (none of them have buttons; text is enough)."
+  echo
+fi
 echo "=== watch the screen for a window titled UIPROBE-WATCH ==="
 echo "  report back: (1) did it ever appear, at which STEP banner number?"
 echo "               (2) what was the step/click counter reading, if readable?"
@@ -61,7 +71,7 @@ trap 'kill $WATCHPID 2>/dev/null' EXIT
 $K exec -i deploy/station -- bash -lc "
   cd /workspace/isaaclab &&
   PYTHONPATH=/data/lab-tasks timeout $((HOLD + 300)) \\
-  uv run --project /workspace/isaaclab --no-sync isaaclab -p /tmp/uiprobe5.py $ARGS --hold $HOLD
+  uv run --project /workspace/isaaclab --no-sync isaaclab -p /tmp/eyeball.py $ARGS --hold $HOLD
   echo exit=\$?" 2>&1 | tee "$OUT/run-$MODE.log" | grep -av "^\[20[0-9-]* [0-9:.]*\]"
 
 echo
