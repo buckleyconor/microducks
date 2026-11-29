@@ -152,6 +152,21 @@ else
   bad "$CONTACTS dropped-contact warnings in the newest run -- its arrivals and crash rate are fiction"
 fi
 
+head_ "4c. The grading policy exists, is frozen, and records the sensor it must be scored behind"
+HOUSE=$($K exec deploy/station -- bash -lc '
+  C=$(cat /data/lab/policies/house/CURRENT 2>/dev/null)
+  if [ -z "$C" ]; then echo "none"; exit 0; fi
+  ROW=$(grep -F "$C" /data/lab/policies/house/house.csv 2>/dev/null | tail -1)
+  if [ ! -s "$C" ]; then echo "missing $C"; exit 0; fi
+  [ -z "$ROW" ] && echo "unledgered $C" && exit 0
+  echo "ok $(basename $C) mount=$(echo "$ROW" | cut -d, -f4) rows=$(wc -l < /data/lab/policies/house/house.csv)"' 2>/dev/null | tail -1)
+case "$HOUSE" in
+  ok*)  ok "house policy present and ledgered ($HOUSE)" ;;
+  none) bad "no house policy frozen — every course score needs one grader (see make house, RUNBOOK 4b/6b)" ;;
+  missing*) bad "CURRENT points at a checkpoint that is not there ($HOUSE)" ;;
+  *) bad "CURRENT is not in the ledger, so its ToF mount is unknown ($HOUSE)" ;;
+esac
+
 head_ "5. No-egress posture (R4: the venue has no internet, and a DROP fails differently to a refusal)"
 NP=$($K get networkpolicy -o custom-columns=NAME:.metadata.name --no-headers 2>/dev/null | tr -d '\r' | paste -sd, -)
 if [ -n "$NP" ]; then
