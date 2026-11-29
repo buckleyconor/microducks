@@ -211,10 +211,10 @@ content is worth showing, and it is deliberately narrow: a claim goes here only 
 | Claim | Status | Reproduce |
 |---|---|---|
 | A participant course is validated before it can be trained on, with a human reason when refused | **yes** | `make corridor`, `python3 scripts/course-score.py preview --course-file …` |
-| 2,048-env corridor training fits a 15–18 min block | **yes, at ~4.9 s/iter with forensics off** — and ~7.3 s/iter with them on, which is why they are opt-in | `make knob-check`, `./scripts/corridor-train.sh station-gui 200`, `/data/lab/logs/calibration.tsv` |
+| A corridor training run fits a 15–18 min block | **yes, but it is 100 iterations at 2,048 envs, not 200.** Measured 10.7–12.1 s/iter with every collision computed (zero MJWarp overflow), 31.0 GiB. The earlier ~4.9 s/iter was real but measured on a lane whose props were 1.4 m away from where the validator put them and a contact buffer full of six parked trash cans | `RUNBOOK §2`, `/data/lab/logs/calibration.tsv`, `make p5-dryrun` (asserts the newest run dropped nothing) |
 | A scored rollout reports arrivals, crashes, lane exits, true finish time, and the sensor's own information horizon | **yes** | `./scripts/corridor-eval.sh <ckpt> 8 120`, then the `[corridor]` line |
 | The duck avoids the props a participant places | **NO — see D13.** Its ToF returns a ~0.6 m disc of floor on this chassis; props are discovered by contact | `notes/TOF-MOUNT.md`, one command |
-| Arrival rate on a fixed lane with a block-length training run | **not yet re-established.** Every corridor checkpoint before 02:55 trained on a lane dislocated by −1.4 m in x (see `notes/STATE.md`), so the three rows on `results.csv` are history, not baseline | `make results`, and the two runs named in STATE |
+| Arrival rate on a fixed lane with a block-length (100-iteration) training run | **being measured now.** Every corridor checkpoint before 02:55 trained on a lane dislocated by −1.4 m in x (see `notes/STATE.md`), so the three rows on `results.csv` are history, not baseline | `make results`, and the two runs named in STATE |
 | Participants author courses in the native viewport | **unproven** — `gui-course.py` has never been exercised end to end | `make gui-course OPEN=… SAVE=…` (still a to-do, not a ✓) |
 | The session can be projected over WebRTC | **unproven** on this image; local X viewport works via `gui-play.py` | blocked, listed in §12 |
 
@@ -265,6 +265,20 @@ was found four hours after that number was first said out loud.
 | D13 | What the event actually claims | **A measured contest, not avoidance.** A course's score is how badly a single fixed reference policy does on it (60% how far it got, 25% crashes, 10% lane exits, 5% arrivals); participants still train and watch their own duck, but the board is graded by the house policy so that scores rank courses rather than training runs | The duck's head ToF does not report the props that kill it: median nearest return 0.28 m at a true nearest-prop gap of 0.90 m, 88% of returns inside 0.6 m, `r=+0.26` between sensor and reality over 5,166 samples, control-confirmed by rotating the mount (`backward` 1/75 rays beyond 0.6 m vs `forward` 14/14) — see `notes/TOF-MOUNT.md`. A "learn to avoid your props" demo ends ~half its episodes on contact and an audience notices; the reframed claim is both reproducible and a better lesson: observation bounds policy |
 
 Still open (asked, not yet answered): see §12.
+
+## 11a. Two throughput lessons, because they will be relearned otherwise
+
+* **A bigger contact buffer is not a fix for dropped contacts.** `nconmax` 400 → 1024 took a 2,048-env run
+  from 10.7 s/iter to 99 s/iter and from 31 GiB to 63 GiB; at 1,024 envs the same buffer still cost
+  25.6 s/iter. MJWarp pays for the buffer it is given, not for the contacts it resolves. The fix for
+  overflow is a scene that generates fewer contacts — in this project's case, stop parking six unused props
+  inside each other on one coordinate, which was producing 1,900 contacts/env in an *empty* lane.
+* **Measure timing only on a run with zero `exceeded MJWarp limit` lines.** A run that overflows its contact
+  buffer looks healthy: reward climbs, checkpoints land, and the collision termination and the wall penalty
+  are both reading a truncated buffer. `train-warm.sh` now prints a CAUTION and `make p5-dryrun` asserts it
+  on the newest run, because for two days this project attributed that overflow to the walls and drew
+  conclusions about lane punishingness from runs that were actually counting trash cans stacked in a
+  parking lot.
 
 ## 12. Not yet answered by any doc
 

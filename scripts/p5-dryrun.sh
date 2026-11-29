@@ -53,6 +53,22 @@ else
   bad "corridor selftest FAILED -- see /tmp/p5-corridor.txt"
 fi
 
+# The preview is a *separate* consumer of the validator, written by a different hand than the editor, and
+# it had a bug that only this kind of check catches: `validate()` returns {"ok","problems"}, so unpacking
+# it as `ok, reason = validate(...)` yields the two keys, and "ok" is a truthy string -- an illegal course
+# would have been announced to participants as passable. So check the tool, not just the rule.
+PREVIEW_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+printf '{"version":2,"slots":{"obstacle":{"prop":"traffic_cone","x":-2.10,"y":0.0,"yaw_deg":0.0}}}' \
+  > /tmp/p5-preview-illegal.json
+if CORRIDOR_TASKS_PATH="$PREVIEW_DIR/tasks" python3 "$PREVIEW_DIR/scripts/course-score.py" preview \
+     --course-file /tmp/p5-preview-illegal.json > /tmp/p5-preview.txt 2>&1; then
+  bad "course-score preview accepted a launch-pocket course -- participants would be told a lane is legal"
+else
+  grep -qi "launch pocket" /tmp/p5-preview.txt \
+    && ok "participant preview refuses the pocket course with the validator's own sentence" \
+    || bad "preview refused, but not with the pocket reason participants need to act on"
+fi
+
 # ---------------------------------------------------------------- 3. course round trip
 head_ "3. Course file round trip: write v2, accept the legal one, refuse the illegal one"
 REPO_TASKS="$(cd "$(dirname "$0")/../tasks" && pwd)" python3 - > /tmp/p5-course.txt 2>&1 <<'PY'
@@ -118,6 +134,24 @@ pass=$((pass + ${ok_n:-0}))
 if [ "${bad_n:-1}" = "0" ]; then :; else fail=$((fail + ${bad_n:-1})); fi
 
 # ---------------------------------------------------------------- 5. egress posture
+head_ "4b. Knobs reach the pod, and the most recent run had every collision it computed"
+if KNOBS=$("$(dirname "$0")/knob-forward-check.sh" CORRIDOR_MOUNT CORRIDOR_NCONMAX ENV_STATION_GUI 2>&1); then
+  ok "knob forwarding verified (a dropped CORRIDOR_* silently trains the wrong thing)"
+else
+  printf '%s\n' "$KNOBS" | sed 's/^/      /'
+  bad "a knob did not reach the pod -- see scripts/lib-corridor-env.sh"
+fi
+
+# A run with dropped contacts prints a climbing reward curve and writes checkpoints. Nothing looks wrong,
+# and both the crash termination and the wall penalty are reading a buffer the solver truncated, so this is
+# checked before anyone quotes a number from the newest run rather than after.
+CONTACTS=$($K exec deploy/station -- bash -lc 'M=$(ls -1td /data/lab/logs/monitor/*/ 2>/dev/null | head -1); grep -ac MJWarp "$M/train.log" 2>/dev/null || echo 0' 2>/dev/null | tail -1)
+if [ "${CONTACTS:-0}" = "0" ]; then
+  ok "newest training run computed every collision (no MJWarp buffer overflow)"
+else
+  bad "$CONTACTS dropped-contact warnings in the newest run -- its arrivals and crash rate are fiction"
+fi
+
 head_ "5. No-egress posture (R4: the venue has no internet, and a DROP fails differently to a refusal)"
 NP=$($K get networkpolicy -o custom-columns=NAME:.metadata.name --no-headers 2>/dev/null | tr -d '\r' | paste -sd, -)
 if [ -n "$NP" ]; then
