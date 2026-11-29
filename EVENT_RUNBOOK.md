@@ -15,7 +15,7 @@ One participant group, ~30 minutes wall clock, in three parts:
 | Phase | Budget | What they do | What runs on the GPU |
 |---|---|---|---|
 | Course layout | 12 min | Drag props into a 5.0 × 1.2 m lane, A→B, in the Isaac Sim viewport; pick a prop per slot; Validate; Save | the editor session, 1 env, kinematic props |
-| Fine-tune | 15–18 min | Watch TensorBoard climb; the corridor policy warm-starts from the shipped walker/field checkpoint | `corridor-train`, 2,048 envs |
+| Fine-tune | 15–18 min | Watch TensorBoard climb; participants fine-tune the station's **house policy** on their own course | `corridor-train station-gui 100`, 2,048 envs, ~9.9 s/iter |
 | Watch it run | 3–5 min | Score the saved course and watch the duck take it in the viewport | `corridor-eval COURSE=…` then `gui-play` |
 
 The lane is fixed by design (D10): 5.0 m long, 1.2 m wide. Walls cost reward as the duck encroaches on
@@ -152,11 +152,25 @@ on whether it hit something; ten on whether it left the lane; five on finishing 
 lets the duck through still scores poorly even when it dies on the clock. Nothing is tuned per event and a
 facilitator can explain it in one breath while the video plays.
 
-**One reference policy for everybody.** Courses are graded by the same checkpoint — set
-`CORRIDOR_HOUSE_CKPT` on the operator shell on event day. Grading each course with its author's own
-trained policy would rank training runs, not courses, and two participants with identical layouts would
-get different scores. Participants still train and watch their *own* duck; that's the fun part. The board
-is the house policy.
+**One reference policy for everybody.** Courses are graded by the same checkpoint. Grading each course with
+its author's own trained policy would rank training runs, not courses, and two participants with identical
+layouts would get different scores. Participants still train and watch their *own* duck; that's the fun
+part. The board is the house policy.
+
+The house policy is a frozen artifact, not a path somebody remembers:
+
+```bash
+make house                      # what is CURRENT, plus the provenance ledger
+make house CKPT=<ckpt> ITERS=600 MOUNT=forward NOTE="why"   # freeze a new one (goes CURRENT)
+```
+
+`freeze-house.sh` refuses a policy that was trained on one fixed course — such a policy has rehearsed a
+single layout and would grade every course against a duck that has seen that homework, which is why house
+policies are trained on the random pool. The ledger keeps every frozen policy with its iteration count, ToF
+mount and results, and `course-score.sh` reads the **mount** column from it: a policy is scored behind the
+sensor it was trained behind, and an operator shell exporting a different `CORRIDOR_MOUNT` is refused rather
+than silently grading a different robot. Two frozen policies are on the station today and swapping CURRENT
+between them is one command — see §6b.
 
 Every card also lands as a row in `/data/lab/results.csv` with the course file, the checkpoint and the
 seed next to the numbers, so a score challenged at 8pm can be re-run at 9pm.
@@ -217,6 +231,24 @@ Course file format (what the editor writes and the run reads):
 
 None of these are shameful; all of them are worse if discovered at minute 12 instead of minute 0,
 which is what §3 is for.
+
+## 6b. Which grader is CURRENT, and how to change it without an argument
+
+Two policies are frozen and both are defensible, so the choice is written down rather than remembered:
+
+| | `20261129T085033Z_model_599.pt` | `20261129T085034Z_model_299.pt` (CURRENT) |
+|---|---|---|
+| ToF mount | shipping, i.e. what the real duck's head does | forward — a deliberate, labelled deviation |
+| Reward | defaults | traversal-favouring (progress 12, arrival 80, risk −2, fail −10) |
+| Trained | 600 iters, 2,048 envs, random pool | 300 iters, same |
+| Reference lane | arrived 0%, crashed 50.0%, 0.05 m/s, best_x +1.49 | arrived 4.3%, crashed 66.0%, 0.08 m/s, best_x +2.40 |
+| Same demo course | 28/100, duck reached 63%, crashed 2.5% | 37/100, duck reached 58%, crashed 25% |
+
+The faithful one is honest and nearly inert: it cannot see props, so it stops in front of them, which makes
+it a *blunt* instrument — most courses would score within a few points of each other. The forward one
+engages, crashes informatively, and discriminates; the price is that the station is then describing a robot
+whose head-mounted sensor is not the MicroDuck's. Whichever is CURRENT, say which one out loud before the
+first block, because the number means a different thing under each.
 
 ## 7. Failure playbook
 
