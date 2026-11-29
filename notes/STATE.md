@@ -796,3 +796,38 @@ safe right now since nothing is training, but it deletes any run in flight, so i
 preflight step) and `offline-check.sh` (needs the NetworkPolicy applied, i.e. the event build). The viewer
 framing question from the last session is also still open: the camera auto-fits `env_0` and sits at x=+7
 rather than on the lane centre.
+
+## Pruned the void-era run history (option b: no backup first, deliberately)
+1.5 GB of checkpoints against 1.6 T free is not a space problem, and saying so was the honest answer.
+The reason to prune is that stale checkpoints are *reachable* — `train-warm.sh`'s `ls -1t` newest-run
+branch and `corridor-eval.sh auto` will happily warm-start or grade from a policy the validator never
+approved — so the prune cut on the same 02:55 lane-fix line the MEMO voids everything above.
+
+Rule applied: delete a run dir if it holds no `model_*.pt` at all (5 failed launches) or if its newest
+checkpoint predates the fix. Chosen and applied in one pass, kept out of the repo on purpose — a
+timestamp-driven auto-deleter pointed at the directory behind a leaderboard is the wrong kind of
+convenience, so what is recorded here is the rule, and the manifest is on the PVC.
+
+* **Freed:** 1,090 MB across 41 run dirs (1,065 MB of checkpoints, 14 MB of TensorBoard events); history
+  1.5 G → **401 M**, run dirs 51 → **10**, all post-fix.
+* **Manifest written before the deletion:** `/data/lab/pruned-checkpoints-20261129T201457Z.txt` (43 KB) —
+  every deleted path with size, mtime and sha256, so a pruned row is still identifiable even though it can
+  no longer be re-run.
+* **What it cost:** three `results.csv` rows stop being re-runnable — `rule-walls`, `needle-lanes`,
+  `lane-slack`, all 2026-11-28 and all void by the same lane finding. `TOF-MOUNT.md`'s measurement table
+  was taken on `2026-11-28_23-31-41/model_199.pt`, one of them, which that document already flags as
+  measured on a lane the validator never approved. The CSV itself was not touched: 11 lines, 17 columns,
+  same as before.
+* **What survived, checked:** all three ledgered house policies plus sidecars and `CURRENT`; the five
+  post-fix dirs the valid rows and house parents name; and the newest-checkpoint fallback now resolves to
+  `2026-11-29_07-41-37/model_299.pt`, i.e. the house parent, not yesterday's physics. TensorBoard went
+  47 runs → 10, which makes the curve wall the valid era only — better for the demo, not just smaller.
+  `p5-dryrun.sh` after the prune: PASS=12 FAIL=0 NOTE=1, unchanged.
+
+**One retraction from the entry above.** I said labelling the orphan `20261129T054749Z_model_599.pt`'s
+mount "would be a guess". It isn't: its source run, `2026-11-29_04-18-08`, is post-fix and survived, so the
+mount is recoverable from that run's params and event files rather than reconstructed by inference. That
+makes ledger-it-properly or delete-it a real choice instead of a coin flip.
+
+Still open, and it is the one that matters more than the prune: the last backup is Nov 27 14:31, so the
+401 MB that survived is covered by the fixed `backup.sh` only once `make backup` actually runs.
