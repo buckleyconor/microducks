@@ -550,3 +550,23 @@ API calls are the parts most likely to be wrong.
   numbers side by side are the argument, whichever way they fall.
 * Frozen as the house policy so the ledger has a first row:
   `/data/lab/policies/house/20261129T055353Z_model_599.pt` (`make house`).
+
+## Three reference policies, one course, two scores
+* The reward weights are now movable (`CORRIDOR_REW_PROGRESS/ARRIVAL/RISK/RATE/FAIL/WALL`, printed once per
+  run as `rewards: progress=… arrival=…` because a reward shape that isn't logged can't be compared). The
+  bold cell — forward mount, progress 12, arrival 80, risk −2, fail −10, 300 iterations — is the first run
+  today with a nonzero arrival rate: **arrived 4.3%, crashed 66.0%, mean_speed 0.08 m/s, best_x +2.40 m**.
+  Boldness buys progress and buys crashes, in that order; it does not buy finishing.
+* A 120 s clock scored **arrived 0.0%** on the forward 600-iteration policy. So the story is not "the clock is
+  too short"; at 0.05–0.08 m/s the duck covers 58–63% of the lane and stops or dies there. The runbook's
+  failure table now says that instead of the clock story, and says `mean_speed` must be quoted with any claim
+  about why nothing arrived.
+* Same course, two frozen graders, two honest scores: **28/100** under the faithful cautious policy (reached
+  63%, crashed 2.5%) and **37/100** under the bold forward-mount one (reached 58%, crashed 25%). The grader's
+  personality dominates the number, which is the whole argument for exactly one frozen policy grading the
+  board — and the reason `course-score.sh` now refuses to score a policy behind a ToF mount it did not train
+  behind, reading the mount from the house ledger instead of the operator's shell.
+* A course can have comfortable routing margin and still be refused: the illegal demo fixture reports
+  bottleneck 0.39 m / margin +0.09 m — *better* than the legal fixture's 0.38/+0.08 — and is rejected because
+  a cardboard box pokes through the lane wall. Routing margin and wall-poking are independent failure modes,
+  so participants must be shown the validator's sentence, never just a margin number.

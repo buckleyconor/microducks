@@ -99,3 +99,38 @@ If the sim matches hardware, a VL53L5CX mounted this low and aimed this far back
 avoiding something it cannot see. Worth confirming against the real head mounting before the next
 training push on the physical robot. Whether to deviate from hardware in the sim is a product call, not a
 technical one — hence the knob and this note rather than a silent fix.
+
+## At training scale, not probe scale: the mount moves the crash rate by 35 points
+
+Two 600-iteration corridor runs, 2,048 envs, same random course pool, same seed, same 31 GiB, forensics off,
+zero dropped contacts. They differ in one line of config: `CORRIDOR_MOUNT`. Scored on the same seed-7
+reference lane, 8 envs, 150 s:
+
+| | shipping mount (what the real head does) | `CORRIDOR_MOUNT=forward` |
+|---|---|---|
+| arrived | 0.0% | 0.0% |
+| crashed | **50.0%** | **15.4%** |
+| mean_speed | 0.05 m/s | 0.05 m/s |
+| best_x | +1.49 m | **+2.37 m** |
+| nearest valid ToF return at spawn | ~0.3 m | **0.94 m** (true nearest-prop gap 1.04 m) |
+| valid returns beyond 0.6 m | rare | 307/351 |
+| training cost | 8.90 s/iter | 9.06 s/iter |
+
+Rotation of the sensor is free and it cuts crashes by more than a third. That is the observation, not the
+training: nothing about the iterations, the reward, the env count or the seed changed.
+
+What the mount does *not* fix is traversal. Neither policy arrives, and a third run with a bolder reward
+(progress 12, arrival 80, risk −2, fail −10) reached arrived 4.3% at the cost of crashed 66% — so the duck
+will run at the props or it will stop in front of them, and the arrival rate is not the axis this lane is
+sensitive to. Reproduce with:
+
+```bash
+CORRIDOR_MOUNT=forward CORRIDOR_REW_PROGRESS=12 CORRIDOR_REW_ARRIVAL=80 \
+  CORRIDOR_REW_RISK=-2 CORRIDOR_REW_RATE=-2 CORRIDOR_REW_FAIL=-10 \
+  ./scripts/corridor-train.sh station-gui 300
+CORRIDOR_MOUNT=forward ./scripts/corridor-eval.sh <ckpt> 8 150 7
+```
+
+Caveats that survive: this is still one lane family at one seed and 8 envs (~26–47 episodes, so ±10 points
+of noise on a rate), and `forward` is not the MicroDuck's hardware. Treat the 35-point gap as the size of the
+sensor effect, not as a target achievable on any course.
