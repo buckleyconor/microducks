@@ -472,3 +472,35 @@ API calls are the parts most likely to be wrong.
   claim was debunked at 01:30 and had been sitting in the operator's hands for an hour.
 * Dead code deleted rather than annotated: the `tof_axis` metric. Two versions produced confident opposite
   answers, and the convention-free spawn measurement replaced it.
+
+## Props were being placed 1.4 m away from where the validator approved them
+* `reset_corridor_field` wrote `default_root_state + course_pose`. The prop assets are authored at
+  x = −1.4, y ∈ {−1.4, 0, +1.4}, so every placed prop carried that offset: a course pose of x = −0.70 put
+  the prop at −2.10. Measured at reset, lane-local: duck at **−2.23 m**, nearest prop at **−2.10 m**, and
+  `spawn_overlap: 14616/15018` resets with a prop inside the duck's envelope — the `obstacle` slot in
+  13,010 of them. The launch pocket, which the validator enforces in the file, was being violated by the
+  placement step that applied the file.
+* Symptoms that this explains: `crashed=97.3%` with `median_finish_or_death=0.7s`; `best_x` pinned near the
+  start; "reward climbs, arrivals never do"; and roughly every training run in the project's history,
+  because the lane a policy trained on was not the lane the validator approved (props 1.4 m nearer the
+  start and up to 1.4 m off laterally).
+* Diagnosis chain, since the interesting part is that each step was only reachable after the previous
+  instrument was proven wrong: `crash_timing` (added to test whether crashes were spawn artifacts) showed
+  `instant=9250 driven=2779`; a 0.5 s grace on the collision term did **not** remove them, which ruled out
+  stale contact history (a one-step artifact cannot survive 25 steps); `spawn_overlap` was added to name
+  the slot, and its first version recorded *world* x across 2,048 envs spaced 14 m apart, so the median it
+  printed meant nothing; lane-local coordinates then gave −2.10 against −2.23, and one static config print
+  of `init_state.pos` confirmed the authored −1.4 without a GPU run at all.
+* Fix: set position as `env_origin + pose` in the validator's frame, keeping only the authored height.
+  Where an artist parked an asset is not part of the task definition.
+* Post-fix, same 25 iterations, same fixed lane: `median_finish_or_death` 0.6 s → **4.4 s**,
+  `best_x` −1.75 → **−0.28 m**, `mean_speed` 0.09 → **0.17 m/s**, episodes per log window 14,709 → 727,
+  `crash_timing: instant=0 (0%) driven=418`, `spawn_overlap` absent, and the sensor finally agreeing with
+  geometry: `median_return=0.84m` against `median_true_gap=0.79m`.
+* Two runs are in flight to re-establish a real baseline: 200 iterations, 2,048 envs, fixed lane seed 7,
+  forensics off, differing only in `CORRIDOR_MOUNT` (forward vs shipping). Everything scored before this
+  is history, not baseline — including the three rows on `results.csv`.
+* Unexplained and worth a follow-up: the same `+= default` path produced plausible placement during
+  `play`-based eval (median true gap at spawn 0.90 m) while training showed the offset. The eval-side
+  numbers may have been sampling a different code path, or the default buffer may be overwritten by the
+  first reset in a long-lived env. Not load-bearing for the fix, but it is a hole in the story.

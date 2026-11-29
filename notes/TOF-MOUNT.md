@@ -7,6 +7,19 @@ Reproduce with: `CORRIDOR_MOUNT=forward ./scripts/corridor-eval.sh <ckpt> 8 90` 
 `backward`; the numbers come from `[corridor] at_spawn_sensor:` / `rays_beyond_0.6m` in
 `/data/lab/logs/corridor-eval.log`. Task code: `tasks/microduck_gym/corridor_env.py`.
 
+**Scope correction added 02:55, after the numbers below were written.** A separate bug was found in
+`reset_corridor_field`: prop placement *added* the course pose to the asset's authored default position
+(x = −1.4, y ∈ {−1.4, 0, +1.4}) instead of setting it, so during **training** every placed prop sat 1.4 m
+closer to the start and up to 1.4 m off in y — 14,616 of 15,018 resets had a prop inside the duck's
+envelope, the `obstacle` slot nearly all of them, and `crash_timing` reported `instant=9250` crashes
+inside the first second. Fixed by expressing placement in the validator's own frame. After the fix, with
+the forward mount: `at_spawn_sensor: median_return=0.84m median_true_gap=0.79m`, `crash_timing:
+instant=0 (0%) driven=418`, `spawn_overlap` gone entirely. The mount finding stands (the control separated
+cleanly and the ray-range statistic does not depend on where props are), but the *absolute* return values
+above were measured on a training lane that the validator never approved. Why eval appeared to place props
+correctly through the same code path is **not yet explained**, and until it is, treat the pre-02:55
+corridor checkpoints — including every scored row on `results.csv` — as history rather than baseline.
+
 ## What was measured
 
 On the fixed lane (`CORRIDOR_FIXED=1 CORRIDOR_SEED=7`, 8 envs, checkpoint

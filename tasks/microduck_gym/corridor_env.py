@@ -348,10 +348,21 @@ def reset_corridor_field(
     for name in poses:
         asset = env.scene[name]
         root_state = asset.data.default_root_state.torch[ids].clone()
-        root_state[:, :3] += env.scene.env_origins[ids]
+        origin = env.scene.env_origins[ids]
         yaw = poses[name][:, 2]
-        root_state[:, 0] += poses[name][:, 0]
-        root_state[:, 1] += poses[name][:, 1]
+        # SET, not add. Every prop asset in this scene is authored at x = −1.4 with y offsets of −1.4 / 0 /
+        # +1.4, and adding the course pose on top of that default slid every placed prop by the authored
+        # offset: a prop legally authored at x = −0.70 ended up at −2.10, which is exactly what the spawn
+        # overlap forensics measured (duck at −2.23, nearest prop at −2.10, 14,616 of 15,018 resets with a
+        # prop inside the duck's envelope, the `obstacle` slot nearly all of them). So the lane a policy
+        # trained on was not the lane the validator approved: props sat 1.4 m closer to the start and up to
+        # 1.4 m off in y. That is a plausible mechanism for every "reward climbs but arrivals never do" run
+        # in this project's history, and for a crash rate near 100% inside one second of spawn.
+        # Placement is expressed in the frame `corridor.py` validates in -- absolute and lane-local. Where
+        # an artist happened to park an asset is not part of the task definition.
+        root_state[:, 0] = origin[:, 0] + poses[name][:, 0]
+        root_state[:, 1] = origin[:, 1] + poses[name][:, 1]
+        root_state[:, 2] = origin[:, 2] + root_state[:, 2]   # keep the authored height; they sit on floor
         root_state[:, 3:7] = math_utils.quat_from_euler_xyz(
             torch.zeros_like(yaw), torch.zeros_like(yaw), yaw
         )
@@ -586,6 +597,8 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             "speed_n": 0,
             "crash_fast": 0, "crash_slow": 0, "crash_fast_x": 0,
             "reset_ret": [], "reset_gap": [], "reset_far": [], "reset_tot": [],
+            "reset_slot_bad": 0, "reset_n_bad": 0, "reset_slot_x": [], "reset_duck_x": [],
+            "reset_slot_counts": torch.zeros(len(PROP_SLOTS), device=env.device, dtype=torch.long),
             "corr_n": 0, "corr_sx": 0.0, "corr_sy": 0.0,
             "corr_sxx": 0.0, "corr_syy": 0.0, "corr_sxy": 0.0,
             "seen_rate_sum": 0.0, "seen_rate_n": 0,
@@ -632,7 +645,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
 
     x = env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]
     st["reached"] |= x >= FINISH[0] - finish_tolerance
-    st["crashed"] |= mdp.obstacle_collision(env)
+    st["crashed"] |= prop_collision_after_grace(env, float(os.environ.get("CORRIDOR_CRASH_GRACE_S", "0.5")))
     ey_hit, _ = lane_exit_side(env)
     ex_hit, _ = lane_exit_end(env)
     st["exited"] |= ey_hit | ex_hit
@@ -713,6 +726,29 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             # observation is describing the ground, not the course. `rays_beyond_0.6m` is the information
             # horizon: a sensor that only ever reports the floor cannot inform an avoidance policy, and no
             # amount of training fixes an observation that does not contain the thing being avoided.
+            # Spawn overlap. `median_true_gap` of −0.10 m during training said something was standing on
+            # the duck at the start line even with a 0.5 s grace on the collision term — and a grace that
+            # long rules out stale contact history, since a one-step artifact cannot survive 25 steps.
+            # So: count the resets where a prop is inside the duck's envelope, name the slot, and record
+            # where that prop was. This is the difference between "the crash rate is high" and "slot X is
+            # not being moved out of the lane on reset", and only the second one is fixable.
+            fr = st.get("fresh_reset", torch.zeros_like(duck_pos[:, 0], dtype=torch.bool))
+            if bool(fr.any()):
+                rows0 = fr.nonzero().flatten()
+                dmat = (duck_pos[:, None, :] - prop_pos).norm(dim=-1) - st["radii"].unsqueeze(0)
+                dmin = dmat.min(dim=1).indices
+                st["reset_slot_counts"] += torch.bincount(dmin[rows0], minlength=len(PROP_SLOTS)).to(
+                    st["reset_slot_counts"].dtype
+                )
+                st["reset_slot_x"] += (prop_pos[rows0, dmin[rows0], 0] - env.scene.env_origins[rows0, 0]).tolist()
+                # The duck's own lane-local x at the same instant. Both have to be reported: "a prop is
+                # inside the duck" is only diagnosable once you know whether the prop is at the start line
+                # or the duck is somewhere it shouldn't be. Earlier this recorded *world* x across 2,048
+                # envs spaced 14 m apart, which produced a confident median of nothing at all.
+                st["reset_duck_x"] += (duck_pos[rows0, 0] - env.scene.env_origins[rows0, 0]).tolist()
+                st["reset_slot_bad"] += int((dmat[rows0, dmin[rows0]] < 0.0).sum())
+                st["reset_n_bad"] += int(len(rows0))
+
             if bool(st.get("fresh_reset", torch.zeros_like(seen_any)).any()) and surface_gap is not None:
                 rows0 = st["fresh_reset"].nonzero().flatten()
                 st["reset_far"] += ((ok & (rng > 0.6)).flatten(1).sum(dim=1))[rows0].tolist()
@@ -821,7 +857,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             st["crash_fast"] += int((lt < 1.0).sum())
             st["crash_slow"] += int((lt >= 1.0).sum())
             st["crash_fast_x"] += int(
-                ((lt < 1.0) & (st["max_x"][crashed_rows] < START[0] + corridor.LAUNCH_POCKET + 0.35)).sum()
+                ((lt < 1.0) & (st["max_x"][crashed_rows] < corridor.START[0] + corridor.LAUNCH_POCKET + 0.35)).sum()
             )
             del lt
         del life
@@ -927,6 +963,17 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
                     f"  crash_timing: instant={st['crash_fast']} ({100.0 * st['crash_fast'] / tot:.0f}%)"
                     f" in_pocket={st['crash_fast_x']} driven={st['crash_slow']}"
                 )
+            if st["reset_slot_bad"]:
+                counts = st["reset_slot_counts"].tolist()
+                order = sorted(zip(PROP_SLOTS, counts), key=lambda kv: -kv[1])
+                xs = sorted(st["reset_slot_x"])
+                dx = sorted(st["reset_duck_x"])
+                line += (
+                    f"  spawn_overlap: {st['reset_slot_bad']}/{st['reset_n_bad']} resets with a prop inside"
+                    f" the duck; slots " + ",".join(f"{n}={c}" for n, c in order[:3])
+                    + f"; prop_x={xs[len(xs) // 2]:+.2f}m duck_x={dx[len(dx) // 2]:+.2f}m"
+                    " (lane-local)"
+                )
             if st["sensor_h_n"]:
                 line += f"  sensor_height={st['sensor_h_sum'] / st['sensor_h_n']:.2f}m"
             if st["crash_tof_nearest"]:
@@ -989,6 +1036,28 @@ class CorridorSceneCfg(MicroDuckObstacleSceneCfg):
     same event as hitting a participant's trash can, and merging them would put the lane boundary into
     the crash rate on the results sheet.
     """
+
+
+def prop_collision_after_grace(env, grace_s: float = 0.5) -> torch.Tensor:
+    """Prop contact, but only once the episode has genuinely been running.
+
+    One run logged `crashed=97.3%` with `median_finish_or_death=0.7s` and the duck's furthest point at
+    −1.75 m — still inside the launch pocket, whose rule forbids any prop within 0.8 m of the start line.
+    At the duck's ~0.12 m/s that distance is unreachable in a second, so these are not collisions the
+    policy caused. What fires is the collision term's view of the instant *before* the reset: the duck died
+    somewhere against a prop, the reset teleports it back to the start, and for the first step or so the
+    term still reports the pose it died in.
+
+    Not cosmetic. A policy whose every episode ends 0.7 s after the start line receives almost no
+    experience of walking, so the first thousand iterations are spent learning to be dead on arrival, and
+    any conclusion drawn from that run's crash rate is about the harness rather than the duck.
+
+    Grace is a *gate on the report*, not a change to physics: a duck that really does hurl itself into a
+    cone within 0.5 s is still caught, just 25 steps later, which costs nothing at 2,048 envs. The monitor
+    uses the same call so the crash rate in the log and the termination that produced it cannot disagree.
+    """
+    steps = int(round(grace_s / env.step_dt))
+    return mdp.obstacle_collision(env) & (env.episode_length_buf >= steps)
 
 
 def reached_finish(env, tolerance: float = 0.10) -> torch.Tensor:
@@ -1175,7 +1244,10 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
 
         self.terminations.field_boundary = DoneTerm(func=lane_exit, time_out=True)
         self.terminations.arrived = DoneTerm(func=reached_finish, time_out=False)
-        self.terminations.obstacle_collision = DoneTerm(func=mdp.obstacle_collision)
+        self.terminations.obstacle_collision = DoneTerm(
+            func=prop_collision_after_grace,
+            params={"grace_s": float(os.environ.get("CORRIDOR_CRASH_GRACE_S", "0.5"))},
+        )
         # Bounded by construction (0..1) and geometric, so it cannot do what raw newtons did: mean
         # reward fell from +24 to -274 within 82 iterations when this term was a force. -2.0 at full
         # encroachment against a reward that ends up around +30 is firm discouragement, not a wall of

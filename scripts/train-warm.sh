@@ -149,7 +149,12 @@ if [ -f "$TSV" ] && [ "$(head -1 "$TSV")" != "$(printf "$HEADER")" ]; then
   mv "$TSV" "${TSV}.old-$(date -u +%Y%m%dT%H%M%SZ)"
 fi
 [ -f "$TSV" ] || printf "$HEADER\n" > "$TSV"
-SEC_PER_ITER=$(awk -v t="$TRAIN_SECONDS" -v n="$MAX_ITERATIONS" 'BEGIN{printf "%.3f", t/n}')
+# Per *completed* iteration, same denominator as the printed figure above. Using the requested count here
+# meant a run that died after 7 of 25 iterations was recorded at 2.00 s/iter when the real answer was
+# ~7 — and unlike the console NOTE, the TSV row carries no warning with it. `calibrate.sh` already skips
+# rows with a non-zero rc; this is for everyone who reads the table directly.
+[ "$DONE_ITERATIONS" -gt 0 ] || DONE_ITERATIONS=1
+SEC_PER_ITER=$(awk -v t="$TRAIN_SECONDS" -v n="$N_ITER" 'BEGIN{printf "%.3f", t/n}')
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TASK" "$PRESET" "$PROFILE" \
   "$NUM_ENVS" "$MAX_ITERATIONS" "$ELAPSED" "$TRAIN_SECONDS" "$SEC_PER_ITER" "$STARTUP_SECONDS" \
