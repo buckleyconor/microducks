@@ -224,8 +224,13 @@ CKPT=$HOUSE ./scripts/corridor-train.sh station-gui 100
 # the participant's own course:
 COURSE=/data/lab/courses/jane.json ./scripts/corridor-eval.sh $HOUSE 4 150
 
-# watching it in the viewport
-make gui-play COURSE=/data/lab/courses/jane.json ENVS=2 SECS=180
+# watching it in the viewport. `make watch` grades with the frozen house policy and resolves its ToF mount
+# from the ledger, so what the audience sees is the policy the score came from. NUM_ENVS=1 or 2 only: env
+# origins are ~14 m apart, so more tiles means a duck the size of a pixel. Close it with the window X -- the
+# rollout pumps window events now, so it exits cleanly and says which of the two reasons it stopped.
+make watch COURSE=/data/lab/courses/jane.json NUM_ENVS=2 RUNSECONDS=180
+# a participant's own policy instead of the grader, same viewport:
+CKPT=/workspace/isaaclab/logs/rsl_rl/<run>/model_99.pt COURSE=/data/lab/courses/jane.json ./scripts/gui-play.sh
 
 # score AND record the trio (course, checkpoint, seed) + the numbers, one CSV row
 ./scripts/course-score.sh jane /data/lab/courses/jane.json --block B3          # preview, rollout, card

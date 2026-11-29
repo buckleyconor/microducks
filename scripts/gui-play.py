@@ -53,6 +53,7 @@ print("[gui-play] KIT_UP", flush=True)
 # ---- Everything that imports pxr happens after ----------------------------------
 import isaaclab_tasks  # noqa: E402,F401  (registers the tasks)
 import torch  # noqa: E402
+import omni.kit.app  # noqa: E402  (window events: without pumping, the close button is dead)
 from isaaclab.envs import ManagerBasedRLEnv  # noqa: E402
 from isaaclab_tasks.utils import parse_env_cfg  # noqa: E402
 from pxr import Usd  # noqa: E402
@@ -130,28 +131,99 @@ if args.checkpoint:
 else:
     print("[gui-play] NO_CHECKPOINT random policy", flush=True)
 
+def overhead_camera(num_envs: int):
+    """Point the viewport at the lane, near-top-down, everything in frame.
+
+    Without this the viewer opens on wherever Isaac Sim's startup camera happens to look, which for a corridor
+    task is not near the duck: the reported symptom was "the UI loads but no scene loads, no props", with the
+    rollout provably stepping in the log beside it. `scripts/gui-course.py` documents why the write goes
+    through `ViewportCameraState` and not the camera prim -- the viewport owns camera state and pushes *it* to
+    USD, so a raw `xformOp:translate` is overwritten next frame -- and why the view is tilted off pure
+    top-down (a straight-down look makes `SetLookAt`'s up vector degenerate). Duplicated rather than shared
+    because these scripts are copied into the pod one file at a time, and a stale shared module is a bug we
+    have already had.
+
+    Distance scales with the tile count: env origins are ~14 m apart, so four envs spread the scene wide and the
+    duck shrinks to nothing. Watching on stage wants `NUM_ENVS=1` or `2` for that reason, not because the
+    physics cares.
+    """
+    try:
+        from omni.kit.viewport.utility import frame_viewport_prims, get_active_viewport  # noqa: E402
+        from omni.kit.viewport.utility.camera_state import ViewportCameraState  # noqa: E402
+        from pxr import Gf  # noqa: E402
+        vp = get_active_viewport()
+        state = ViewportCameraState(viewport=vp)
+        state.set_position_world(Gf.Vec3d(0.0, -1.4, 6.2 + 5.0 * max(0, num_envs - 1)), rotate=False)
+        state.set_target_world(Gf.Vec3d(0.0, 0.0, 0.0), rotate=True)
+        # Frame one env, not the tile grid. `frame_viewport_prims` fits everything it is handed, and the env
+        # origins are ~14 m apart, so asking for two envs put the camera 28.8 m in the air -- technically "the
+        # whole scene", and practically a speck. With CORRIDOR_FIXED=1 every env is running the same course, so
+        # env_0 is the demo; the other tiles are for the physics, not the audience.
+        framed = frame_viewport_prims(viewport_api=vp, prims=["/World/envs/env_0"])
+        pos = tuple(round(float(v), 2) for v in state.position_world)
+        print(f"[gui-play] CAMERA overhead pos={pos} framed_envs={num_envs} framed={framed}", flush=True)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[gui-play] CAMERA unavailable ({type(exc).__name__}: {exc}) -- the viewport may show an "
+              f"empty scene even though the rollout is running", flush=True)
+        return False
+
+
+overhead_camera(args.num_envs)
+
 policy = runner.get_inference_policy(device=unwrapped.device)
 obs, _ = env.reset()
 print("[gui-play] ROLLOUT_START", flush=True)
 
 
 def duck_x():
-    """Mean x of the ducks, or nan if this env names its robot differently."""
-    try:
-        return float(unwrapped.scene["robot"].data.root_pos[:, 0].mean())
-    except Exception:
-        return float("nan")
+    """Mean x of the ducks, or None.
 
+    Every env dead between resets makes the mean NaN, and `mean_x=nan` on the operator's terminal during a
+    demo looks like the simulation fell over rather than like a one-frame bookkeeping gap. Report it as a gap.
+    """
+    try:
+        robot = unwrapped.scene["robot"]
+        # `root_pos` read NaN on every frame while the task's own monitor printed real metres, so the
+        # world-frame attribute is the one to trust here; the ordered fallback keeps it working if this build
+        # names them the other way round.
+        for attr in ("root_pos_w", "root_pos"):
+            data = getattr(robot.data, attr, None)
+            if data is None:
+                continue
+            value = float(data[:, 0].mean())
+            if value == value:
+                return value
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+    return value if value == value else None
+
+
+# Servicing the window is the operator's only way out. env.step() renders, but it does not run the window
+# event loop, so the title-bar X did nothing and the only escape was killing the pod -- on event day that is a
+# five-minute recovery in front of a queue. `app.is_running()` goes false when the window is closed or the app
+# is quit, so the loop ends politely and `env.close()` runs.
+try:
+    kit_app = omni.kit.app.get_app()
+except Exception:  # noqa: BLE001
+    kit_app = None
 
 deadline = time.time() + args.seconds
 steps = 0
-while time.time() < deadline:
+while time.time() < deadline and (kit_app is None or kit_app.is_running()):
     with torch.no_grad():
         actions = policy(obs)
     obs, *_ = env.step(actions)
     steps += 1
+    if kit_app is not None and steps % 2 == 0:
+        kit_app.update()      # pumps window events; without it the close button is dead
     if steps % 200 == 0:
-        print(f"[gui-play] ALIVE steps={steps} mean_x={duck_x():.2f}", flush=True)
+        x_now = duck_x()
+        where = (f"mean_x={x_now:.2f}" if x_now is not None
+                 else "mean_x=-- (no live env this frame: every duck has reset or died)")
+        print(f"[gui-play] ALIVE steps={steps} {where}", flush=True)
 
-print(f"[gui-play] DONE steps={steps}", flush=True)
+stopped = "operator closed the window" if (kit_app is not None and not kit_app.is_running()) else "time limit"
+print(f"[gui-play] DONE steps={steps} ({stopped})", flush=True)
 env.close()
