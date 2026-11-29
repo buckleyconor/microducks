@@ -523,3 +523,11 @@ API calls are the parts most likely to be wrong.
 * What is in flight while this is written: two 100-iteration cells, 2,048 envs, seed 7, forensics off,
   differing only in `CORRIDOR_MOUNT` (forward vs shipping) — the first comparison since the fixes that will
   produce a number worth putting on the results sheet.
+* One clarification about the launch pocket, measured rather than derived: the duck's root sits at lane-local
+  **x = −2.23 m** at reset, not at the nominal `START = (−2.5, 0)` the validator reasons about. With the
+  measured envelope (0.128 m long) the nose is therefore around −2.17 m, so a prop legalised at the pocket
+  limit of −1.70 is really about **0.47 m** ahead of the nose, not 0.80 m. That is still wider than the
+  0.30 m the duck needs to squeeze past something, and `crash_timing` reports `instant=0` since the
+  placement fix, so this is not currently biting — but the rule's name overstates what it guarantees, and if
+  a course ever starts producing start-line collisions the first thing to change is `LAUNCH_POCKET`, which
+  should be measured from the nose (−2.17) rather than from a nominal point 0.27 m behind the duck.
