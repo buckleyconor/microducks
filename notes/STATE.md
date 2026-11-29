@@ -438,3 +438,37 @@ API calls are the parts most likely to be wrong.
   materially, the observation hypothesis is wrong and steering is back on the table. Note this would be
   a deliberate deviation from the real duck's hardware, so it ships as a labelled experiment, not as the
   station default.
+
+## Reframe (D13) + the two knobs that were never reaching the pod
+* `scripts/lib-corridor-env.sh` is now the only forwarder of `CORRIDOR_*` into the station; eval used a
+  hand-picked list, training used a shorter one, and `make knob-check` / `corridor_forward_covers()` exist
+  because a dropped knob is invisible: the run still prints plausible numbers and the difference you went
+  looking for was simply never in the process. Voided by this: "raising `destination_speed` to 0.40 lowered
+  mean speed 0.11→0.09" (both runs were baseline) and the first `CORRIDOR_MOUNT` comparison (identical
+  numbers because both were baseline). Whether the duck tracks a faster command is untested again.
+* ToF mount experiment, with a control: rotating the mount to face forward moves the sensor's information
+  horizon from a floor disc to ~3 m — `rays_beyond_0.6m` 14/14 forward vs 1/75 backward, median return at
+  spawn 3.23 m vs 0.38 m. Shipping mount is `(−0.94, 0, +0.34)` optical axis, 0.13 m off the floor. Write-up
+  and reproduction command in `notes/TOF-MOUNT.md`. Retraining under `CORRIDOR_MOUNT=forward` in flight; if
+  its crash rate does not move, the observation explanation is wrong and steering comes back.
+* Forensics are now opt-in (`CORRIDOR_FORENSICS=1`, set by `corridor-eval.sh`, never in training). On
+  because I left them ungated, a 2,048-env run measured **7.33 s/iter against ~4.9**, i.e. a 16-minute
+  block became 25 minutes. Diagnostics that tax the thing participants are waiting for are not diagnostics.
+* `crash_timing:` splits `instant` (first second, duck still at the start line — a reset-ordering transient:
+  props land while the duck is still at its previous position) from `driven`. Early training showed
+  `crashed=99.1%` at `median_finish_or_death=0.5s`; crash *forensics* alone could not tell these apart,
+  because during that transient a prop genuinely is overlapping the duck. The earlier "0% false positives"
+  claim stands only for scored evals, where median lifetime is 11–19 s.
+* New participant-facing tooling: `scripts/course-score.py` (validator-backed difficulty preview + score
+  card) and `scripts/course-score.sh` (preview → scored rollout → card, one CSV row), `make course-score`.
+  Score is additive and explainable in one breath: 60% progress, 25% crashes, 10% lane exits, 5% arrivals.
+  A bug found while building it: `validate()` returns `{"ok","problems"}`, so `ok, reason = validate(...)`
+  unpacks the two *keys* — `ok` becomes the string `"ok"`, truthy — and an illegal course reports
+  "passable: yes". Had it shipped, the preview would have green-lit launch-pocket violations that the
+  simulator then refuses to load. The P5 preflight was checked and reads `verdict["ok"]` correctly.
+* Runbook corrected rather than appended: §1 now says what the station can promise, §2 warns that
+  `CORRIDOR_FORENSICS` in a training shell costs ~50% per iteration, §4 gained the crash line for
+  facilitators, and the failure table's "the duck can't cover 5 m inside the clock" row is gone — that
+  claim was debunked at 01:30 and had been sitting in the operator's hands for an hour.
+* Dead code deleted rather than annotated: the `tof_axis` metric. Two versions produced confident opposite
+  answers, and the convention-free spawn measurement replaced it.
