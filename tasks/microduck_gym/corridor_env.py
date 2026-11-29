@@ -1299,7 +1299,10 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         self.scene.env_spacing = 14.0
 
         # 8. Contact buffers. Upstream sizes nconmax for eight small objects in an open field; a 5 m
-        #    wall alongside every env generates many more pairs. The last 600-iteration lane run
+        #    wall alongside every env generates many more pairs. (The wall blame was wrong -- see
+        #    `park_y`: the load was six unused props parked inside each other. Kept because the reasoning
+        #    about dropped contacts being dropped physics is the part that mattered.) The last 600-iteration
+        #    lane run
         #    logged 57,600 "exceeded MJWarp limit" warnings -- 425,553 contacts against a 409,600 cap,
         #    i.e. 200 per env -- and the open-field pre-train logged zero. Dropped contacts are dropped
         #    physics, and both the collision termination and the wall penalty read them, so every

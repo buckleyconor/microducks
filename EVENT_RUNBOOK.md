@@ -34,24 +34,34 @@ and an audience notices inside thirty seconds.
 
 ## 2. Timing arithmetic, so the training block is chosen and not hoped for
 
-Measured on this station (DC-96Q vGPU slice, 2,048 envs, corridor task):
+**Read this section again if you learned the numbers before 2026-11-29.** The 4.3–5.5 s/iter figures that
+used to sit here were real measurements of a lane that did not exist: props were being placed 1.4 m away
+from where the validator approved them (`notes/STATE.md`), and unused props were parked six-deep on a
+single point, so most of the contact load in those runs was a pile of trash cans outside the lane and the
+solver was quietly dropping the collisions it did compute. Both are fixed. What follows is measured with
+**zero** `exceeded MJWarp limit` warnings, which is the only kind of run worth quoting.
 
-* **4.3–5.5 s per iteration.** The low end is early training; it rises as episodes get longer and
-  more contacts exist. Use 5.5 s to plan, 4.5 s to explain afterwards.
-* 15 min ⇒ **~160 iterations**. 18 min ⇒ **~200**. A full-block cell measured end to end: 240
-  iterations in **996 s (16.6 min)**.
-* The obstacle/velocity field task measured 4.0 s/iter at 2,048 and 2.02 s/iter at 4,096 — those
-  numbers are *different tasks* and do not transfer. Don't reuse them for the corridor budget.
-* Startup (Kit boot + scene build + newton compile) is **90–150 s** and is not part of the 15–18
-  minutes. `train-warm.sh` reports s/iter against *completed* iterations for exactly this reason.
-* **Never train with `CORRIDOR_FORENSICS=1`.** The diagnostic blocks in the monitor run on every step of
-  every environment. Measured on a 2,048-env corridor run: **7.33 s/iter with forensics against ~4.9**
-  without — 16 minutes becomes 25, and 25 does not fit the block. `corridor-eval.sh` turns them on by
-  default (a scored rollout has no agenda to keep); training must not. `make knob-check` tells you whether
-  it is sitting exported in your shell.
+Measured on this station (DC-96Q vGPU slice, corridor task, fixed lane seed 7, forensics off):
 
-So: `ITERS=200` for an 18-minute block, `ITERS=160` for 15, and tell participants the curve will
-move for the first minute before the iteration counter appears.
+| Config | s/iter | peak VRAM | 200 iters | 100 iters |
+|---|---|---|---|---|
+| 2,048 envs, `nconmax=400`, valid contacts | **10.70** | 31.0 GiB | 35.7 min ✗ | **17.8 min ✓** |
+| 1,024 envs, `nconmax=1024` | 25.60 | 28.9 GiB | ✗ | ✗ (buffer size itself is the cost) |
+| 256 envs, `nconmax=400` | ~9 | — | — | — |
+
+Two things follow, and neither is negotiable at the station. First: **the block is 100 iterations at 2,048
+envs, not 200.** Second: raising `nconmax` is not how you fix dropped contacts — doubling the buffer
+halved the throughput (10.7 → 25.6 s/iter), because MJWarp pays for the buffer, not for the contacts. If a
+run reports dropped contacts, the fix is to make the scene generate fewer of them, not to enlarge the
+buffer.
+
+Startup (Kit boot + scene build + newton compile) is **90–150 s** and is *not* inside the 15–18 minutes;
+`train-warm.sh` reports s/iter against completed iterations and prints its own `num_envs` header, which is
+how a "1,024-env probe" that was silently training 2,048 got caught.
+
+**Never train with `CORRIDOR_FORENSICS=1`** — the monitor's diagnostic blocks run on every step of every
+environment and cost roughly half again as much. `corridor-eval.sh` turns them on by default; training must
+not, and `make knob-check` shows whether it is sitting exported in your shell.
 
 ## 3. T-minus checklist (operator only)
 

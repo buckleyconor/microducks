@@ -504,3 +504,22 @@ API calls are the parts most likely to be wrong.
   `play`-based eval (median true gap at spawn 0.90 m) while training showed the offset. The eval-side
   numbers may have been sampling a different code path, or the default buffer may be overwritten by the
   first reset in a long-lived env. Not load-bearing for the fix, but it is a hole in the story.
+
+## Unused props were parked six deep on one point (contact spam, and a throughput myth)
+* Attribution probes at 256 envs, same solver settings: props placed in the lane → 191,815 contacts
+  (749/env); **every slot parked → 486,591 (1,900/env)**. Parking was a single coordinate for all six
+  slots, so an "empty" lane stacked six rigid bodies inside each other and MJWarp generated contacts for
+  every overlapping pair. That, not the walls, is where the `exceeded MJWarp limit` warnings this project
+  has blamed on wall geometry for two days actually came from. Fixed by `park_y(slot_index)`: 1.6 m lateral
+  separation, wider than the biggest footprint, well inside the 14 m env spacing.
+* `nconmax=1024` is a trap, measured: at 1,024 envs it cost **25.60 s/iter** (against 10.70 at 2,048 envs
+  with `nconmax=400`) and 63 GiB at 2,048 envs with a 99 s/iter collapse. MJWarp pays for the buffer, not
+  the contacts, so a dropped-contact run is fixed by generating fewer contacts. Reverted to 400 with the
+  pile gone: **zero warnings at 2,048 envs, 31.0 GiB**.
+* The consequence for the agenda is unpleasant and true: with real collisions, a 2,048-env corridor run is
+  **10.70 s/iter**, so the block is `100 iterations ≈ 17.8 min`, not `200 ≈ 16.6 min`. Every timing number
+  in the runbook predating today was measured on a lane whose props were somewhere else, and §2 has been
+  rewritten with the measured table rather than annotated.
+* What is in flight while this is written: two 100-iteration cells, 2,048 envs, seed 7, forensics off,
+  differing only in `CORRIDOR_MOUNT` (forward vs shipping) — the first comparison since the fixes that will
+  produce a number worth putting on the results sheet.
