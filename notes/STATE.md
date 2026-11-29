@@ -369,3 +369,29 @@ API calls are the parts most likely to be wrong.
   `play`, and (b) the single `[corridor]` line an eval prints is the final cumulative state — it checks
   out (episodes x mean-length arithmetic closes: 8,960 steps x 4 envs / 73 episodes = 491 steps = 9.8 s,
   matching the reported 5.8 s median plus clock-capped tails) — but it is one sample, not a stream.
+
+## Arrival timing was an artifact; the clock was never the constraint
+* Upstream defines only two terminations (`obstacle_collision`, `field_boundary`) — there is **no arrival
+  termination**, because the open-field task lets the duck walk on and reads the sticky `reached` flag
+  later. In a 5 m lane that silently corrupted two numbers: "median arrival 45.0 s" was the episode clock,
+  always, and a duck that reached B and kept walking tripped the |x| > 2.75 branch of `lane_exit`, so
+  successes were being tallied as lane exits.
+* Added `reached_finish` (time_out=False — a goal is a real terminal event, not a truncation), a true
+  `finish_time` measured at the step B is first crossed, and per-episode sticky exit-branch counters.
+  Scored on the fixed lane with the lane-slack checkpoint:
+      arrived=12.3%  crashed=49.1%  lane_exit=31.6%  mean_speed=0.12 m/s
+      finish_time: n=7 median=23.0s p95=30.6s        exits: sideways=18 past_end=0
+      crash_forensics: n=29 median_gap=-0.06 m  no_contact=0 (0%)  median_|y|=0.08 m
+* Therefore: **do not raise `destination_speed`.** The trigger for that decision (p95 arrival near the
+  cap) was an artifact; true p95 is 30.6 s against a 45 s clock. And the experiment I ran before noticing
+  made it worse anyway — commanding up to 0.40 m/s *lowered* mean speed from 0.11 to 0.09, i.e. the policy
+  does not track the cap. The clock has a third of its budget spare; what's left is steering.
+* Crash forensics close the other open question: every crash had a prop surface-to-surface overlapping
+  the duck (median -0.06 m) at the lane centre. `obstacle_collision` is not reporting phantoms, so the
+  ~50% crash rate is genuine driving failure and the earlier idea of a spawn-time false positive is dead
+  for scored runs.
+* Two self-inflicted wounds logged so they don't get repeated: evals of ~50 episodes put ±5 points on an
+  arrival rate, which is why the same checkpoint scored 6.7% then 15.9% minutes apart; and refactoring
+  `lane_exit` into two predicate helpers produced `bitwise_or_cuda not implemented for Float` at the OR
+  with nothing in the source explaining it, so the termination is back to the one expression that has
+  always worked and the helpers serve the monitor only.

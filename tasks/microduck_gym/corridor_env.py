@@ -361,7 +361,25 @@ def lane_exit(env, edge_y: float = LANE_EDGE_Y, end_margin: float = 0.25) -> tor
     wider would let the duck occupy the clearance the validator promised the course needs.
     """
     relative = env.scene["robot"].data.root_link_pos_w.torch[:, :2] - env.scene.env_origins[:, :2]
+    # One expression, as it has always been. Factoring this into two predicate helpers briefly produced
+    # `bitwise_or_cuda not implemented for Float` from this line with nothing in the source explaining it,
+    # which is a bad reason to lose a working termination; the helpers below exist for the monitor, which
+    # needs the branches separately, and they return explicitly-typed bools.
     return (relative[:, 1].abs() > edge_y) | (relative[:, 0].abs() > HALF_L + end_margin)
+
+
+def lane_exit_side(env, edge_y: float = LANE_EDGE_Y):
+    """Leaving sideways past the lane edge. Split out of `lane_exit` because the two ways out mean
+    different things: this one is a driving failure, the other is a duck that has already finished."""
+    y = env.scene["robot"].data.root_link_pos_w.torch[:, 1] - env.scene.env_origins[:, 1]
+    return torch.as_tensor(y.abs() > edge_y, dtype=torch.bool, device=y.device), y
+
+
+def lane_exit_end(env, end_margin: float = 0.25):
+    """Walking past the far end. Unreachable now that `reached_finish` ends the episode at B, and kept
+    as the assertion that claim is."""
+    x = env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]
+    return torch.as_tensor(x.abs() > HALF_L + end_margin, dtype=torch.bool, device=x.device), x
 
 
 def wall_proximity(env, warn_y: float = LANE_WARN_Y, edge_y: float = LANE_EDGE_Y) -> torch.Tensor:
@@ -546,6 +564,19 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             # only appeared in TensorBoard, which the eval does not write. Counting it here is what
             # makes "the walls are decoration" a number you can read out of a 3-minute eval.
             "exited": torch.zeros(env.num_envs, dtype=torch.bool, device=env.device),
+            # Crash forensics. The launch pocket guarantees 0.80 m of clear lane in front of the duck,
+            # yet the median episode in one run closed after 0.1 s at 0.3 m of travel — a duck cannot
+            # reach a prop in five physics steps. Either the duck is dying on something that is not a
+            # prop, or `obstacle_collision` is reporting contacts that are not there. These two lists
+            # decide it: for every crash, the |y| it happened at and the surface-to-surface distance to
+            # the nearest placed prop. A crash with no prop within touching distance is a false positive.
+            "speed_sum": 0.0,
+            "speed_n": 0,
+            "crash_y": [],
+            "finish_t": [],
+            "exit_y_n": 0,
+            "exit_x_n": 0,
+            "crash_gap": [],
             "steps": torch.zeros(env.num_envs, device=env.device),
             "max_x": torch.full((env.num_envs,), -LANE_LENGTH, device=env.device),
             "prev_len": torch.zeros(env.num_envs, device=env.device),
@@ -558,13 +589,56 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             "distances": [],
             "step": 0,
         }
+        # Surface-to-surface needs a radius, not a centre distance: a 0.5 m centre gap to a bedside table
+        # is contact, and quoting centre distances would hide exactly the false positives being hunted.
+        st["radii"] = torch.tensor(
+            [math.hypot(corridor.PROPS[SLOT_ASSET_FOOTPRINT[s][0]]["x"] / 2.0, corridor.PROPS[SLOT_ASSET_FOOTPRINT[s][0]]["y"] / 2.0) for s in PROP_SLOTS],
+            device=env.device,
+        )
         env._corridor_stats = st
 
     x = env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]
     st["reached"] |= x >= FINISH[0] - finish_tolerance
     st["crashed"] |= mdp.obstacle_collision(env)
-    st["exited"] |= lane_exit(env)
+    ey_hit, _ = lane_exit_side(env)
+    ex_hit, _ = lane_exit_end(env)
+    st["exited"] |= ey_hit | ex_hit
+    st["exit_y_seen"] = st.get("exit_y_seen", torch.zeros_like(st["exited"])) | ey_hit
+    st["exit_x_seen"] = st.get("exit_x_seen", torch.zeros_like(st["exited"])) | ex_hit
+
+    fresh_reach = st["reached"] & ~st.get("reach_seen", torch.zeros_like(st["reached"]))
+    if bool(fresh_reach.any()):
+        rows = fresh_reach.nonzero().flatten()
+        # The only honest finish time: the step the duck first crossed B, not the step its episode
+        # happened to close. See reached_finish — the old number was the clock, always.
+        st["finish_t"] += (st["steps"][rows] * env.step_dt).tolist()
+        st["reach_seen"] = st.get("reach_seen", torch.zeros_like(st["reached"])).clone()
+        st["reach_seen"] |= fresh_reach
+
+    # Nearest placed prop, surface to surface. Slots are the six obstacle assets; the walls are excluded
+    # on purpose — lane_exit already counts those, and mixing them in would make a wall graze look like
+    # a prop hit, which is the exact confusion these numbers exist to rule out.
+    prop_pos = torch.stack(
+        [env.scene[name].data.root_link_pos_w.torch[:, :2] for name in PROP_SLOTS], dim=1
+    )
+    duck_pos = env.scene["robot"].data.root_link_pos_w.torch[:, :2]
+    surface_gap = (
+        (duck_pos[:, None, :] - prop_pos).norm(dim=-1) - st["radii"].unsqueeze(0)
+    ).min(dim=1).values
+    fresh_crash = st["crashed"] & ~st.get("crash_seen", torch.zeros_like(st["crashed"]))
+    if bool(fresh_crash.any()):
+        rows = fresh_crash.nonzero().flatten()
+        y_at = (duck_pos[rows, 1] - env.scene.env_origins[rows, 1]).abs()
+        st["crash_y"] += y_at.tolist()
+        st["crash_gap"] += surface_gap[rows].tolist()
+        st["crash_seen"] = st.get("crash_seen", torch.zeros_like(st["crashed"])).clone()
+        st["crash_seen"] |= fresh_crash
     st["max_x"] = torch.maximum(st.get("max_x", torch.zeros_like(x)), x)
+    try:
+        st["speed_sum"] += float(env.scene["robot"].data.root_lin_vel_w.torch[:, :2].norm(dim=-1).mean())
+        st["speed_n"] += 1
+    except Exception:  # noqa: BLE001
+        pass
     st["steps"] += 1.0
     st["step"] += 1
 
@@ -604,6 +678,14 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         st["arrived"] += int(st["reached"][rows].sum())
         st["crashes"] += int(st["crashed"][rows].sum())
         st["exits"] += int(st["exited"][rows].sum())
+        # Split the two ways an episode can leave the lane. Sideways is a driving failure; past-the-end
+        # was, until `reached_finish` existed, mostly ducks that had already arrived.
+        # Sticky per-episode branch flags. The first version read the position at the moment the episode
+        # was noticed as closed, which is *after* the reset, so it reported zero exits of both kinds while
+        # lane_exit was closing a fifth of episodes — an instrument that agrees with nothing is worse than
+        # none, because it looks like an answer.
+        st["exit_x_n"] += int(st.get("exit_x_seen", torch.zeros(len(rows), dtype=torch.bool, device=env.device))[rows].sum())
+        st["exit_y_n"] += int(st.get("exit_y_seen", torch.zeros(len(rows), dtype=torch.bool, device=env.device))[rows].sum())
         st["times"] += [v for v in (st["steps"][rows] * env.step_dt).tolist()]
         # Split out the episodes that actually arrived. Median over ALL episodes answers "how long
         # until something ended", which is dominated by the clock cap and says nothing about whether
@@ -615,6 +697,12 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         st["reached"][rows] = False
         st["crashed"][rows] = False
         st["exited"][rows] = False
+        if "crash_seen" in st:
+            st["crash_seen"][rows] = False
+        if "reach_seen" in st:
+            st["reach_seen"][rows] = False
+        st["exit_y_seen"][rows] = False
+        st["exit_x_seen"][rows] = False
         st["steps"][rows] = 0.0
 
     if st["step"] % print_every == 0 and st["episodes"]:
@@ -637,6 +725,30 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             f"median_finish_or_death={median:.1f}s  p95={pct(times, 0.95):.1f}s  "
             f"median_x={median_x:.2f}m  best_x={best_x:.2f}m  step={st['step']}"
         )
+        if st["speed_n"]:
+            line = line + f"  mean_speed={st['speed_sum'] / st['speed_n']:.2f}m/s"
+        if st["finish_t"]:
+            ft = sorted(st["finish_t"])
+            line = line + (
+                f"  finish_time: n={len(ft)} median={ft[len(ft) // 2]:.1f}s "
+                f"p95={ft[min(len(ft) - 1, int(0.95 * len(ft)))]:.1f}s"
+            )
+        if st["exits"]:
+            line = line + (
+                f"  exits: sideways={st['exit_y_n']} past_end={st['exit_x_n']}"
+            )
+        if st["crash_gap"]:
+            # Reported as a count rather than a mean, because the mean hides the bimodality that matters:
+            # real prop crashes sit at gap ~= 0, and a false-positive population sits wherever the lane
+            # geometry happens to be. "n crashes with no prop within 5 cm" is the number that indicts the
+            # collision term, if it exists at all.
+            gaps = sorted(st["crash_gap"])
+            far = sum(1 for g in gaps if g > 0.05)
+            ys = sorted(st["crash_y"])
+            line += (
+                f"  crash_forensics: n={len(gaps)} median_gap={gaps[len(gaps) // 2]:+.2f}m "
+                f"no_contact={far} ({100.0 * far / len(gaps):.0f}%) median_|y|={ys[len(ys) // 2]:.2f}m"
+            )
         if st["arrival_times"]:
             # The episode-length decision is made from these two numbers and nothing else: if p95
             # arrival is near episode_length_s, the clock is clipping finished runs and the arrival
@@ -684,6 +796,24 @@ class CorridorSceneCfg(MicroDuckObstacleSceneCfg):
     same event as hitting a participant's trash can, and merging them would put the lane boundary into
     the crash rate on the results sheet.
     """
+
+
+def reached_finish(env, tolerance: float = 0.10) -> torch.Tensor:
+    """The duck's nose is at B. Ends the episode.
+
+    Upstream has exactly two terminations — `obstacle_collision` and `field_boundary` — and no arrival
+    term, because the open-field task is happy to let a duck walk on past its destination and read the
+    sticky `reached` flag later. In a 5 m lane with a hard far end, that choice silently cost two
+    measurements: episodes always closed on the clock or on `lane_exit`, so every "arrival time" anyone
+    read was really the episode cap (which is how "all arrivals at 45.0 s" got mistaken for a duck that
+    was too slow), and a duck that reached B and kept going tripped the |x| > 2.75 branch and was
+    counted as having *left the lane* — a success tallied as a failure.
+
+    `time_out=False` deliberately: reaching the goal is a real terminal event, not a truncation, so the
+    value function should not bootstrap off whatever follows it.
+    """
+    x = env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]
+    return x >= FINISH[0] - tolerance
 
 
 def probe_place_duck(env, env_ids, offset_y: float = 0.70, height: float = 0.06) -> None:
@@ -836,7 +966,22 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         ]
         del wall_exprs  # kept only to make the split above explicit
 
+        # Speed of the destination command, when asked for. Every arriving duck in the scored runs
+        # finished at exactly the 45 s clock cap, which is the pre-agreed trigger for raising speed
+        # instead of lengthening the episode. The upstream term samples
+        # uniform_(forward_min_speed, ranges.lin_vel_x[1]), so both ends move together; leaving the
+        # floor alone would mean half the episodes still get commanded at the old crawl.
+        if os.environ.get("CORRIDOR_DEST_SPEED"):
+            hi = float(os.environ["CORRIDOR_DEST_SPEED"])
+            cmd = self.commands.base_velocity
+            lo_old, hi_old = cmd.ranges.lin_vel_x
+            cmd.ranges.lin_vel_x = (lo_old, hi)
+            cmd.forward_min_speed = 0.8 * hi
+            print(f"[corridor] destination speed raised to {0.8 * hi:.2f}-{hi:.2f} m/s "
+                  f"(was {lo_old}-{hi_old})")
+
         self.terminations.field_boundary = DoneTerm(func=lane_exit, time_out=True)
+        self.terminations.arrived = DoneTerm(func=reached_finish, time_out=False)
         self.terminations.obstacle_collision = DoneTerm(func=mdp.obstacle_collision)
         # Bounded by construction (0..1) and geometric, so it cannot do what raw newtons did: mean
         # reward fell from +24 to -274 within 82 iterations when this term was a force. -2.0 at full
