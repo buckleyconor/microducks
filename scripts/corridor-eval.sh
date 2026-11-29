@@ -113,10 +113,21 @@ else
   echo "         describe a different physics scene than the one being shipped."
 fi
 
+# The diagnostic blocks are gated by CORRIDOR_FORENSICS (they cost real training time), so a scoring run
+# that silently loses the variable still prints episodes and mean_speed and simply omits the crash,
+# spawn-overlap and sensor columns. That omission reads as "this policy never crashes" instead of "the
+# measurement stopped", and it happened on a real eval. So the gate is asserted, not assumed.
+if [ "${FORENSICS:-1}" = "1" ] && ! K -n "$NS" exec deploy/station -- bash -lc "grep -qa forensics=on $LOG" >/dev/null 2>&1; then
+  echo "  [FAIL] forensics were requested and the monitor did not report them on -- the crash,"
+  echo "         spawn-overlap and sensor columns are missing, which reads as a policy result."
+  exit 1
+fi
+
 # An arrival rate is only meaningful against something. Median time separates "finished" from
 # "survived until the clock ran out", which mean episode length cannot do on its own.
 ARRIVAL=$(printf '%s' "$LAST" | grep -oE 'arrived=[0-9.]+' | cut -d= -f2)
 echo
-echo "  reference: the open-field nav policy scores arrivals on a 5 m field, not a lane, so compare"
-echo "  corridor runs against corridor runs. Anything under ~50% arrivals means the lane is still"
-echo "  too punishing to train against; over ~80% means the lane is too easy for a 15-minute block."
+echo "  reference: compare corridor runs against corridor runs, and score courses only against the"
+echo "  house policy (make house). A low arrival rate is the participant's course working, not the"
+echo "  station failing -- what would be wrong is a course scored against a different policy, or a"
+echo "  cold 100-iteration run (mean_speed ~0.01 m/s) mistaken for a policy that chose to stop."
