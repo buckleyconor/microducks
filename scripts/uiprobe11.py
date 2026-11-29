@@ -46,13 +46,24 @@ course = [
 ]
 
 
+# Dialogs are destroyed by their own __del__ (probe10 proved it: `PopupDialog.__del__` calls destroy, and
+# raising inside it leaves the shell on screen). So every dialog this session creates is kept referenced --
+# a dialog that goes out of scope vanishes or half-dies while the participant is still reading it.
+alive = []
+
+
 def show(text, tag):
-    """A dialog that actually closes: the OK handler has to destroy it."""
+    """A dialog that appears and actually closes.
+
+    Two things that are not obvious from the class name: `MessageDialog` does not show itself, and a local
+    reference is not enough to keep it alive afterwards.
+    """
     box = {}
 
     def on_ok(dialog):
         try:
             dialog.destroy()
+            alive.remove(dialog)
         except Exception as exc:  # noqa: BLE001
             print(f"[p11] destroy after OK -> {type(exc).__name__}", flush=True)
         print(f"[p11] OK CLOSED the dialog ({tag}) -- buttons work", flush=True)
@@ -73,6 +84,11 @@ def show(text, tag):
     except Exception as exc:  # noqa: BLE001
         outcome.append(f"dialog({tag}) -> {type(exc).__name__}: {str(exc)[:80]}")
         return
+    show_fn = getattr(box["d"], "show", None)
+    if callable(show_fn):
+        show_fn()
+        outcome.append(f"dialog({tag}) .show() called")
+    alive.append(box["d"])
     print(f"[p11] dialog shown ({tag}): {text[:80]}", flush=True)
 
 
@@ -110,16 +126,9 @@ try:
 except Exception as exc:  # noqa: BLE001
     outcome.append(f"menu -> {type(exc).__name__}: {str(exc)[:100]}")
 
-try:
-    import omni.kit.window.status_bar as sb  # noqa: E402
-    inst = getattr(sb, "instance", lambda: None)()
-    if inst is not None:
-        inst.set_info("MicroDuck Gym: use the MicroDuck Gym menu to validate and save")
-        outcome.append("status bar message set")
-    else:
-        outcome.append("status bar: no instance() in this build")
-except Exception as exc:  # noqa: BLE001
-    outcome.append(f"status bar -> {type(exc).__name__}: {str(exc)[:80]}")
+# No status bar: `omni.kit.window.status_bar` exposes no instance() in this build, and guessing at a second
+# Kit surface after the floating-window detour would be the same mistake again. The menu is the surface.
+outcome.append("status bar: omitted (no instance() in omni.kit.window.status_bar)")
 
 # One dialog up front so the observer can test the OK button without touching the menu first.
 show("This dialog should have a working OK button.", "startup")
@@ -130,7 +139,8 @@ print("[p11]   1. click OK on the dialog that is open now — does it close?", f
 print("[p11]   2. find 'MicroDuck Gym' in the menu bar; does it open and show three items?", flush=True)
 print("[p11]   3. click 'Move cone into the pocket', then 'Validate course' —", flush=True)
 print("[p11]      the dialog should refuse with the launch-pocket sentence", flush=True)
-print("[p11]   4. is the status bar at the bottom showing the MicroDuck Gym message?", flush=True)
+print("[p11]   4. after each click, the terminal should print a 'menu:' line -- if the dialog appears", flush=True)
+print("[p11]      but the terminal printed nothing, the menu item is not reaching its callback", flush=True)
 for o in outcome:
     print(f"[p11]   {o}", flush=True)
 sys.stdout.flush()
