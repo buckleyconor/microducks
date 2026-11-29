@@ -531,3 +531,22 @@ API calls are the parts most likely to be wrong.
   placement fix, so this is not currently biting — but the rule's name overstates what it guarantees, and if
   a course ever starts producing start-line collisions the first thing to change is `LAUNCH_POCKET`, which
   should be measured from the nose (−2.17) rather than from a nominal point 0.27 m behind the duck.
+
+## What 600 honest iterations buy: a duck that has decided not to move
+* First training run since the placement fix that is worth quoting: **600 iterations, 2,048 envs, 8.90
+  s/iter, 89.7 min, zero dropped contacts**, trained on the random pool (never the scoring lane), scored on
+  the seed-7 reference lane: **arrived 0.0%, crashed 50.0%, lane_exit 0.0%, mean_speed 0.05 m/s,
+  median_x −0.64 m, best_x 1.49 m**.
+* Read that together with the sensor measurement and it is not a training failure, it is a *coherent* one.
+  On the shipping mount the head ToF reports a disc of floor (nearest valid return ~0.3 m against a true
+  nearest-prop gap ~0.9 m). A policy with no usable observation of the hazard cannot buy avoidance by
+  moving, and moving is what kills it, so the reward-maximising thing it can learn is to stand still. The
+  cold 100-iteration cells (mean_speed 0.01–0.03) were an early picture of the same optimum, not an
+  undertrained walker.
+* Consequence for the event, and it is the one decision that matters: either the station's demo policy stays
+  hardware-faithful and the activity is *about* the fact that half the runs die on a prop the duck could not
+  see, or the ToF is mounted forward (`CORRIDOR_MOUNT=forward`) and avoidance becomes learnable at the price
+  of no longer describing the real duck's head. The forward 600-iteration cell finishes ~07:20; the two
+  numbers side by side are the argument, whichever way they fall.
+* Frozen as the house policy so the ledger has a first row:
+  `/data/lab/policies/house/20261129T055353Z_model_599.pt` (`make house`).
