@@ -5,6 +5,8 @@
 #   MODE=none ./scripts/gui-eyeball.sh            # no visualizer flag at all
 #   MODE=fullui HOLD=180 ./scripts/gui-eyeball.sh # full-UI Kit experience + --viz kit
 #   SCRIPT=uiprobe8.py ./scripts/gui-eyeball.sh   # five windows, five widget-attachment patterns
+#   SCRIPT=uiprobe9.py ./scripts/gui-eyeball.sh   # enable UI-ish extensions until content is painted
+#   MODE=isaacsim SCRIPT=uiprobe9.py ...           # stock Isaac Sim experience, does it paint at all
 #
 # It runs in the foreground so the STEP banners and what you see can be correlated by eye, and it records a
 # window-listing with map state every 10 s in the background, because "I don't see it" and "the X server says
@@ -23,9 +25,10 @@ export XAUTHORITY="${XAUTHORITY:-/run/user/1000/gdm/Xauthority}"
 
 case "$MODE" in
   viz)   ARGS="--viz kit" ;;
-  none)  ARGS="" ;;
+  none)  ARGS="" ;;   # omni.ui is not installed in the headless experience; UI probes die on import here
+  isaacsim) ARGS="--experience /isaac-sim/apps/isaacsim.exp.full.kit --viz kit" ;;
   fullui) ARGS="--experience /workspace/isaaclab/apps/isaaclab.python.kit --viz kit" ;;
-  *) echo "MODE must be viz | none | fullui"; exit 2 ;;
+  *) echo "MODE must be viz | none | fullui | isaacsim"; exit 2 ;;
 esac
 
 SCRIPT="${SCRIPT:-uiprobe5.py}"
