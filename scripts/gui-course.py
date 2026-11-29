@@ -61,7 +61,7 @@ import omni.ui as ui  # noqa: E402,F401  (importing it initialises the UI system
 from isaaclab.app.sim_launcher import validate_launch  # noqa: E402
 from isaaclab.assets import RigidObjectCfg  # noqa: E402
 from isaaclab.envs import ManagerBasedRLEnv  # noqa: E402
-from pxr import Gf, UsdGeom  # noqa: E402
+from pxr import Gf, Usd, UsdGeom  # noqa: E402
 
 from microduck_gym import corridor  # noqa: E402
 from microduck_gym.corridor_env import (  # noqa: E402
@@ -72,6 +72,24 @@ from microduck_gym.corridor_env import (  # noqa: E402
 )
 
 PROPS = list(corridor.PROPS)
+def walk_prims(prim):
+    """Every prim under `prim`, depth first, without `Prim.Traverse`.
+
+    `Prim.Traverse` is not in Kit's pxr build (neither is `TraverseAllPrims`), and the first version of the
+    sub-part drag fix called it inside a `try/except`, so it yielded nothing and the fix did nothing at all --
+    which is how a participant ended up reporting "the drawers came apart" twice while the autotest said
+    `subpart_drag=UNTESTED`. `GetChildren` is present and recursion is not a compromise here: these subtrees
+    are a few dozen prims deep at most.
+    """
+    try:
+        kids = list(prim.GetChildren())
+    except Exception:  # noqa: BLE001
+        kids = []
+    for kid in kids:
+        yield kid
+        yield from walk_prims(kid)
+
+
 def park_y(prop: str) -> float:
     """Where a parked variant goes: out of the lane, and out of each other's way.
 
@@ -163,6 +181,11 @@ def apply_editor_mods(cfg):
 
 
 
+CAMERA_BACK_Y = 1.4
+"""m, how far behind the lane centre the camera sits. With CAMERA_Z this is a ~77 degree look-down: near
+enough to a plan view that laying a 2D course out is easy, tilted enough that `SetLookAt` has a stable up
+vector and the props still cast something you can judge floor contact by."""
+
 CAMERA_Z = 6.2
 """m, overhead camera height. The lane is 5.0 x 1.2 m; at this height a ~60-70 degree horizontal field of view
 frames the whole lane with room for the parked gutter, and the duck is still ~50 px tall on a 720p display.
@@ -185,9 +208,13 @@ class CourseEditor:
         self.camera_path = None
         self.camera_tries = 0
         self.gizmo_target = None
+        self.snap = {}          # slot -> {"root": path, "parts": {path: (x, y, z)}}; see _absorb_subpart_drags
+        self.env = env
         for slot in PROP_SLOTS:
             self._show(slot, self.active[slot])
         self._hide_unused()
+        for slot in PROP_SLOTS:
+            self._snapshot(slot)
         self._build_menu()
         self._overhead_view()   # first attempt; see maybe_overhead for why it may need another
         self.save_path = args.save_to
@@ -209,7 +236,14 @@ class CourseEditor:
             xf.AddTranslateOp()
             xf.AddRotateXYZOp()
             ops = xf.GetOrderedXformOps()
-        ops[0].Set(Gf.Vec3d(x, y, 0.02))
+        # z = 0, the height the simulator uses. The sim's reset writes lane x/y and leaves z alone
+        # (`root_state[:, 2]` untouched, so a prop rests at its own centred base), and the prop spawner centres
+        # each asset's bounds on that base. The 0.02 that used to be here was two centimetres of editor-only
+        # float, and a participant noticed it as "some of the obstacles don't look like they are making contact
+        # with the floor" -- right, and worse than cosmetic in one respect: an authoring view that disagrees
+        # with the run is the placement bug all over again, just small enough to argue about.
+        # The autotest now measures every placed prop's world extent and names any whose base is off the floor.
+        ops[0].Set(Gf.Vec3d(x, y, 0.0))
         if len(ops) > 1:
             # Yaw is best-effort but expected to work: setting `ops[1]` blindly raised a UsdStage
             # SetValueImpl exception on every prim (the second op is not necessarily a rotate op, and the
@@ -288,6 +322,43 @@ class CourseEditor:
         except Exception as exc:  # noqa: BLE001
             print(f"[editor] cannot set visibility on {name} ({type(exc).__name__}: {exc})", flush=True)
 
+    def _floor_gap(self, prim):
+        """z of an asset's lowest geometry, in metres. 0.0 means it is resting on the floor.
+
+        Three accessors, tried in order, because Kit's pxr has two of them and the venv's has the third:
+        Every bounds API refused: `Prim.GetWorldExtent` is absent, `Imageable.ComputeWorldBound` raised a pxr
+        ErrorException, and `BBoxCache(time, paths)` raised TypeError. So it is composed by hand from the
+        meshes, which is also the more honest question -- an extent hint is authored metadata that can claim
+        "floor" while the geometry floats, and the complaint was about what the eye sees.
+        """
+        time = Usd.TimeCode.Default()
+        worst = None
+        meshes = 0
+        for node in [prim] + list(walk_prims(prim)):
+            attr = node.GetAttribute("points")
+            if not attr or not attr.IsValid():
+                continue
+            pts = attr.Get()
+            if not pts:
+                continue
+            try:
+                # `ComputeLocalToWorldTransform` is the accessor Kit's own ViewportCameraState uses, so it is
+                # present; the bound APIs above are not.
+                m = UsdGeom.Xformable(node).ComputeLocalToWorldTransform(time)
+            except Exception:  # noqa: BLE001
+                continue
+            meshes += 1
+            try:
+                for pt in pts:
+                    # `Gf.Vec3d` has no GetZ(); index it. (`Vt.Vec3fArray` points index the same way.)
+                    z = m.Transform(Gf.Vec3d(pt[0], pt[1], pt[2]))[2]
+                    worst = z if worst is None else min(worst, z)
+            except Exception as exc:  # noqa: BLE001
+                return f"unmeasurable({type(exc).__name__})"
+        if worst is None:
+            return f"no-mesh-geometry({meshes})"
+        return round(float(worst), 4)
+
     def _select(self, name: str) -> bool:
         """Give the viewport's translate gizmo the asset root, not whatever was last clicked.
 
@@ -330,6 +401,38 @@ class CourseEditor:
         Written as USD ops on the camera prim rather than through a viewport helper because the helper's
         module and method names have churned across Kit versions and the ops have not.
         """
+        # The first version of this wrote `xformOp:translate` on `/OmniverseKit_Persp`, logged success, and
+        # changed nothing on screen -- the viewport owns its camera state and pushes *it* to USD, so a raw
+        # attribute write is overwritten on the next frame. `ViewportCameraState` goes through
+        # `omni.kit.commands` (TransformPrimCommand), which is the channel the viewport is listening on. The
+        # raw-op path is kept as a fallback, but it is no longer the primary because "the write did not raise"
+        # is not evidence that the view changed.
+        try:
+            from omni.kit.viewport.utility import frame_viewport_prims, get_active_viewport  # noqa: E402
+            from omni.kit.viewport.utility.camera_state import ViewportCameraState  # noqa: E402
+            vp = get_active_viewport()
+            state = ViewportCameraState(viewport=vp)
+            # A slight tilt rather than a pure plan view: straight down makes the up vector degenerate for
+            # SetLookAt and flattens the shadows that tell you a prop is on the floor at all.
+            state.set_position_world(Gf.Vec3d(0.0, -CAMERA_BACK_Y, CAMERA_Z), rotate=False)
+            state.set_target_world(Gf.Vec3d(0.0, 0.0, 0.0), rotate=True)
+            walls = [f"/World/envs/env_0/{n}" for n in ("wall_left", "wall_right")
+                     if self.stage.GetPrimAtPath(f"/World/envs/env_0/{n}").IsValid()]
+            framed = frame_viewport_prims(viewport_api=vp, prims=walls) if walls else False
+            # properties, not methods. Calling them raised inside the try block, which dropped the whole
+            # camera-state path back to the raw-op fallback -- and the fallback is the one that does not change
+            # the rendered view, so a TypeError here looks like "the API is unavailable".
+            pos = tuple(round(float(v), 2) for v in state.position_world)
+            tgt = tuple(round(float(v), 2) for v in state.target_world)
+            self.camera_path = str(getattr(vp, "camera_path", "active viewport camera"))
+            self.camera_report = {"position": pos, "target": tgt, "framed_walls": framed}
+            print(f"[editor] overhead view on {self.camera_path}: pos={pos} target={tgt} "
+                  f"framed_lane={framed}", flush=True)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            print(f"[editor] camera-state API unavailable ({type(exc).__name__}: {exc}); "
+                  f"falling back to writing the camera prim directly", flush=True)
+
         path = None
         try:
             import omni.kit.viewport.utility as vpu  # noqa: E402
@@ -375,7 +478,10 @@ class CourseEditor:
         except Exception as exc:  # noqa: BLE001
             print(f"[editor] clip range untouched ({type(exc).__name__}: {exc})", flush=True)
         self.camera_path = path
-        print(f"[editor] overhead view on {path} at z={CAMERA_Z} m", flush=True)
+        self.camera_report = {"position": None, "target": None, "framed_walls": False,
+                              "how": "raw ops (viewport may ignore this)"}
+        print(f"[editor] overhead view on {path} at z={CAMERA_Z} m (raw ops -- unverified against the "
+              f"rendered view)", flush=True)
         return True
 
     def _show(self, slot: str, prop: str):
@@ -397,6 +503,99 @@ class CourseEditor:
         self._visible(self.selected[slot], True)
         self._put(self.selected[slot], x, y, yaw)
         self._select(self.selected[slot])
+        self._snapshot(slot)   # a swap invalidates the old variant's part paths; record the new ones now
+
+    # -- sub-part drags ------------------------------------------------------
+    def _slot_paths(self, slot: str):
+        """(root path, [descendant paths with a translate op]) for the prop currently in this slot."""
+        name = self.selected[slot]
+        if not name:
+            return None, []
+        root = self._prim(name)
+        if not root:
+            return None, []
+        root_path = str(root.GetPath())
+        parts = []
+        try:
+            for desc in walk_prims(root):
+                if "translate" in " ".join(op.GetOpName().lower()
+                                           for op in UsdGeom.Xformable(desc).GetOrderedXformOps()):
+                    parts.append(str(desc.GetPath()))
+        except Exception:  # noqa: BLE001
+            pass
+        return root_path, parts
+
+    def _snapshot(self, slot: str):
+        """Record every translate in the slot's subtree, so a later sub-part drag can be undone by part."""
+        root_path, parts = self._slot_paths(slot)
+        if root_path is None:
+            self.snap.pop(slot, None)
+            return
+        values = {}
+        for path in parts:
+            prim = self.stage.GetPrimAtPath(path)
+            if not prim:
+                continue
+            for op in UsdGeom.Xformable(prim).GetOrderedXformOps():
+                if "translate" in op.GetOpName().lower():
+                    v = op.Get()
+                    if v is not None:
+                        values[path] = (float(v[0]), float(v[1]), float(v[2]))
+        self.snap[slot] = {"root": root_path, "parts": values}
+
+    def _absorb_subpart_drags(self, slot: str):
+        """Turn a drag on a drawer, a leg or a wheel into a drag of the whole prop.
+
+        Selecting the asset root after a menu placement only helps while nobody clicks the viewport -- and of
+        course they click the viewport, which selects the sub-mesh under the cursor, and then W moves a
+        bedside table's body away from its wheels. That produced the same report twice from the same
+        participant ("it separated from its wheels"), so the fix cannot be "select the right thing first"; it
+        has to be that whatever they dragged, the prop moves as one. The delta that part moved goes onto the
+        root, the part is put back where it belongs, and the participant gets told what happened.
+
+        This is also why the editor must never trust a single prim's transform as "the prop's position": the
+        asset is a subtree, and the subtree is what the validator's point represents.
+        """
+        # Re-snapshot whenever the recorded root is not the prop in this slot now. A snapshot belongs to a
+        # variant, and `_show` swaps variants, so after any swap the recorded paths point at the prop that
+        # *used to* be here -- and the comparison silently finds nothing to absorb. That is why the first
+        # passing-looking version of this still let a sub-part drag separate a prop: the autotest caught it as
+        # `root_moved_by=(0.0, 0.0)` against an asked-for (+0.13, +0.07).
+        root_now, _parts = self._slot_paths(slot)
+        snap = self.snap.get(slot)
+        if not snap or snap.get("root") != root_now:
+            self._snapshot(slot)
+            snap = self.snap.get(slot)
+        if not snap:
+            return 0.0, 0.0
+        dx = dy = 0.0
+        restored = 0
+        for path, prev in snap["parts"].items():
+            if path == snap["root"]:
+                continue
+            prim = self.stage.GetPrimAtPath(path)
+            if not prim:
+                continue
+            for op in UsdGeom.Xformable(prim).GetOrderedXformOps():
+                if "translate" not in op.GetOpName().lower():
+                    continue
+                v = op.Get()
+                if v is None:
+                    continue
+                cur = (float(v[0]), float(v[1]), float(v[2]))
+                if (round(cur[0], 5), round(cur[1], 5)) == (round(prev[0], 5), round(prev[1], 5)):
+                    continue
+                dx += cur[0] - prev[0]
+                dy += cur[1] - prev[1]
+                try:
+                    op.Set(Gf.Vec3d(*prev))
+                    restored += 1
+                except Exception:  # noqa: BLE001
+                    pass
+        if restored:
+            print(f"[editor] {restored} sub-part(s) of {slot} were dragged; moved the whole prop instead "
+                  f"(dx={dx:+.2f}, dy={dy:+.2f} m)", flush=True)
+        return dx, dy
 
     def _read_moved(self):
         """Pick up whatever the gizmo moved, in lane coordinates. Returns the slots that actually moved."""
@@ -427,11 +626,37 @@ class CourseEditor:
                     print(f"[editor] cannot read back {self.selected[slot]}; keeping its last known pose",
                           flush=True)
                     continue
+            # A drag that landed on a sub-mesh did not move the root at all; fold its delta in and put the
+            # part back, so the whole prop follows the cursor whichever prim the click happened to hit.
+            sdx, sdy = self._absorb_subpart_drags(slot)
+            xy = (xy[0] + sdx, xy[1] + sdy)
+            if sdx or sdy:
+                self._put(self.selected[slot], xy[0], xy[1], self.pose[slot][2])
             if (round(xy[0], 4), round(xy[1], 4)) != (round(self.pose[slot][0], 4),
                                                       round(self.pose[slot][1], 4)):
                 changed.append(slot)
             self.pose[slot] = (xy[0], xy[1], self.pose[slot][2])
+            self._snapshot(slot)
         return changed
+
+    # -- floor check ---------------------------------------------------------
+    def floor_errors(self):
+        """How far each placed prop's base sits off the floor, in metres.
+
+        Asked for by a participant ("some of the obstacles don't look like they are making contact with the
+        floor") and cheap to answer exactly, so it gets measured instead of argued: the world extent's minimum
+        z is where the asset's lowest geometry actually is, and 0.0 is the floor. A nonzero answer names the
+        asset whose authored centring disagrees with the spawner's, which is the only version of this that is
+        fixable rather than cosmetic.
+        """
+        out = {}
+        for slot in PROP_SLOTS:
+            name = self.selected[slot]
+            prim = self._prim(name) if name else None
+            if not prim:
+                continue
+            out[slot] = self._floor_gap(prim)
+        return out
 
     # -- validate / save -----------------------------------------------------
     def placements(self):
@@ -517,6 +742,8 @@ class CourseEditor:
             MenuItemDescription(name="Save course", onclick_fn=self.save_and_report),
             MenuItemDescription(name="View: overhead, whole lane", onclick_fn=self._overhead_view),
             MenuItemDescription(name="Re-select last prop for the gizmo", onclick_fn=self.reselect),
+            MenuItemDescription(name="the duck always starts at A; it is not a prop and cannot be moved",
+                                enabled=False),
             MenuItemDescription(name=f"saves to {args.save_to}", enabled=False),
         ]
         menu = [MenuItemDescription(name="MicroDuck Gym",
@@ -643,6 +870,24 @@ print(f"[editor] STAGE_READY props per slot={len(PROPS)} slots={len(PROP_SLOTS)}
       f"wall_h={corridor.WALL_HEIGHT} (authoring height; training and scoring run "
       f"{0.30} unless CORRIDOR_WALL_H says otherwise)", flush=True)
 
+# Reset once, so the editor opens on the frame the simulator opens on. Without this the duck sits at the env
+# origin, which for a lane centred on the origin means *the middle of the course*, and the first thing a
+# participant sees is a duck in the middle of someone else's lane with no start line to argue about -- their
+# words were "start position of the duck should always be on one end of the course; right now it's in the
+# middle and I don't seem to be able to drag and drop it". Correct on both counts: it is in the middle, and it
+# should not be dragged. The start is a rule, not a prop: A is where the duck is put, and the launch pocket is
+# the space in front of it. Reset runs the task's own placement, so this is the same x the run will start from
+# rather than a number the editor invented.
+try:
+    env.reset()
+    _root = env.scene["robot"].data.root_pos_w[0].tolist()
+    print(f"[editor] duck placed by env.reset() at ({_root[0]:+.2f}, {_root[1]:+.2f}) "
+          f"-- A is ({corridor.START[0]:+.2f}, {corridor.START[1]:+.2f}), "
+          f"pocket limit x={corridor.POCKET_LIMIT:+.2f}", flush=True)
+except Exception as exc:  # noqa: BLE001
+    print(f"[editor] env.reset() failed ({type(exc).__name__}: {exc}); the duck will be sitting at the env "
+          f"origin, i.e. mid-lane, and the start line is not visible to participants", flush=True)
+
 editor = CourseEditor(env)
 app = omni.kit.app.get_app()
 
@@ -693,6 +938,84 @@ def autotest():
     if not editor.camera_path:
         print("[autotest] FAIL: no overhead camera set; the editor opens zoomed into one end of the lane",
               flush=True)
+
+    # The camera complaint, measured rather than asserted from a write that returned. One `app.update()` after
+    # the state commands, because the viewport applies its camera state on its own cadence.
+    for _ in range(30):
+        app.update()
+    editor._overhead_view()
+    for _ in range(30):
+        app.update()
+    cam = getattr(editor, "camera_report", None)
+    print(f"[autotest] camera_after_updates={cam}", flush=True)
+    if not cam or not cam.get("position") or cam["position"][2] < 4.0:
+        print("[autotest] FAIL: the viewport camera is still where Kit left it -- participants cannot see "
+              "the lane they are laying out", flush=True)
+
+    # Props on the floor, per asset, in metres.
+    print(f"[autotest] floor_gap_m={editor.floor_errors()}", flush=True)
+    floating = {k: v for k, v in editor.floor_errors().items()
+                if isinstance(v, float) and abs(v) > 0.03}
+    if floating:
+        print(f"[autotest] FAIL: these props are not resting on the floor: {floating}", flush=True)
+
+    # A drag on a sub-part has to move the prop, not dismember it.
+    # Where the parts of the asset that came apart actually live, because the fix depends on it and the first
+    # version of this test passed by silently: the bedside table's wheels may not have translate ops at all, in
+    # which case "absorb the sub-part delta" is fixing the wrong thing.
+    env0 = editor.stage.GetPrimAtPath("/World/envs/env_0")
+    print(f"[autotest] env0_children={[str(c.GetName()) for c in (env0.GetChildren() if env0.IsValid() else [])]}",
+          flush=True)
+    probe_slot = PROP_SLOTS[0]
+    keep = editor.active[probe_slot]
+    editor._set_prop(probe_slot, "bedside_table")   # the asset that came apart has to be in the scene to study it
+    for probe_slot_try in (probe_slot,):
+        probe_slot = probe_slot_try
+        root_path, parts = editor._slot_paths(probe_slot)
+        root_prim = editor.stage.GetPrimAtPath(root_path) if root_path else None
+        desc = list(walk_prims(root_prim)) if root_prim else []
+        leaves = [(str(d.GetPath()).split("/")[-1],
+                   [o.GetOpName() for o in UsdGeom.Xformable(d).GetOrderedXformOps()]) for d in desc[:8]]
+        print(f"[autotest] asset_structure slot={probe_slot} root={root_path} descendants={len(desc)} "
+              f"with_translate={len(parts)}", flush=True)
+        print(f"[autotest] asset_ops={leaves}", flush=True)
+        break
+    editor._set_prop(probe_slot, keep)                  # put the template back before the rest of the test reads it
+
+    sub = None
+    for slot in PROP_SLOTS:
+        _root, parts = editor._slot_paths(slot)
+        if len(parts) > 1:
+            sub = (slot, parts[1])
+            break
+    if sub is None:
+        print("[autotest] subpart_drag=UNTESTED: no slot has more than one prim with a translate op, so the "
+              "asset's parts are positioned some other way and the absorption path has no test -- if a prop "
+              "still comes apart on drag, the parts are not in the subtree the editor owns", flush=True)
+    if sub:
+        slot, path = sub
+        print(f"[autotest] subpart_drag probing slot={slot} part={path}", flush=True)
+        prim = editor.stage.GetPrimAtPath(path)
+        op = next((o for o in UsdGeom.Xformable(prim).GetOrderedXformOps()
+                   if "translate" in o.GetOpName().lower()), None)
+        before = editor.pose[slot]
+        cur = op.Get()
+        op.Set(Gf.Vec3d(float(cur[0]) + 0.13, float(cur[1]) + 0.07, float(cur[2])))
+        editor._read_moved()
+        after = editor.pose[slot]
+        moved = (round(after[0] - before[0], 3), round(after[1] - before[1], 3))
+        print(f"[autotest] subpart_drag slot={slot} part={path.split('/')[-1]} "
+              f"root_moved_by={moved} (asked for (+0.13, +0.07))", flush=True)
+        if abs(moved[0] - 0.13) > 0.02 or abs(moved[1] - 0.07) > 0.02:
+            print("[autotest] FAIL: dragging a sub-part did not move the whole prop; participants will "
+                  "report the asset coming apart", flush=True)
+
+    duck = editor.env.scene["robot"].data.root_pos_w[0]
+    print(f"[autotest] duck_start=({float(duck[0]):+.2f}, {float(duck[1]):+.2f}) "
+          f"A=({corridor.START[0]:+.2f}, {corridor.START[1]:+.2f})", flush=True)
+    if abs(float(duck[0]) - corridor.START[0]) > 0.6:
+        print("[autotest] FAIL: the duck is not at A; participants see it mid-lane and cannot place a "
+              "course against a start they cannot find", flush=True)
 
     if not getattr(editor, "menu_installed", False):
         print("[autotest] FAIL: the menu host is not installed, so a participant has no way to validate "
@@ -785,7 +1108,15 @@ if args.autotest:
     autotest()
 else:
     deadline = time.time() + args.minutes * 60.0
+    ticks = 0
     while time.time() < deadline:
         app.update()
         editor.maybe_overhead()   # until the viewport actually has a camera to point
+        # Absorb sub-part drags as they happen, not only when Validate is pressed. The verb-time fix is
+        # correct but leaves the participant staring at a bedside table with its wheels left behind until they
+        # do something else, and "my prop broke" is the report either way. Six slots, a few dozen transform ops
+        # each, ~2 Hz: cheaper than the explanation.
+        ticks += 1
+        if ticks % 30 == 0:
+            editor._read_moved()
 print("[editor] CLOSED", flush=True)

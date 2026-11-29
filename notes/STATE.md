@@ -697,3 +697,38 @@ Also found while testing this: `scripts/gui-course.sh` returned 0 while python w
 `bash -lc` string ended in `echo exit=$?` — the wrapper's exit code was the echo's. The autotest had been
 failing inside a wrapper that reported success. It now propagates the editor's status, which is how the
 visibility failure above actually got caught the second time.
+
+## Second participant pass: the camera fix had not fixed anything, and `Prim.Traverse` was why
+Four more reports from the same person, and two of them were fixes that only looked applied.
+
+**The camera.** `overhead view on /OmniverseKit_Persp at z=6.2` printed while the view stayed exactly as Kit
+left it: the viewport owns its camera state and pushes *it* to USD, so a raw `xformOp:translate` write is
+overwritten next frame. `ViewportCameraState` (`omni.kit.viewport.utility.camera_state`) writes through
+`omni.kit.commands`, which is the channel the viewport listens on; `set_position_world` + `set_target_world`
++ `frame_viewport_prims` on the two walls now lands at `pos=(0.0, -1.75, 7.82) target=(0.0, 0.0, 0.09)`,
+verified by reading the state back *after* 30 `app.update()` calls rather than trusting the call that set it.
+Two API traps in the same block: `position_world`/`target_world` are properties, and calling one raised
+`TypeError: 'Vec3d' object is not callable` *inside the try*, which fell back to the raw-op path and printed a
+success line -- an except-and-continue that converted a typo into a silent no-op.
+
+**"The drawers came apart" again.** `Prim.Traverse` does not exist in Kit's pxr, and the first sub-part fix
+called it inside a `try/except`, so it walked nothing, found no parts, and did nothing -- while the autotest
+reported `subpart_drag=UNTESTED` instead of failing. `GetChildren` recursion (`walk_prims`) finds the real
+structure: 375 descendants, 28 with translate ops, `Placement/Asset/Geometry/...`. Absorbing the dragged
+part's delta into the root and restoring the part now measures `root_moved_by=(0.13, 0.07)` against an asked
+for `(+0.13, +0.07)`, and it runs on a timer so a prop never stays in pieces. The other half of the bug was
+staleness: a snapshot records paths under a *variant*, so after any prop swap the comparison was against the
+prop that used to be in that slot -- hence the self-check that re-snapshots when the recorded root is not the
+current one.
+
+**Props floating, and the duck mid-lane.** The editor wrote `z=0.02` for every prop while the simulator leaves
+z alone at 0.0 -- two centimetres of authoring-only float, and exactly the kind of small disagreement with the
+run that used to be a 1.4 m disaster. Now `z=0.0` and measured per asset: `floor_gap_m={'obstacle': 0.0,
+'crate': 0.0, 'low_block': 0.0}`, composed from mesh points because `Prim.GetWorldExtent` is absent,
+`Imageable.ComputeWorldBound` raised a pxr ErrorException, and `BBoxCache(time, paths)` raised TypeError. The
+duck was sitting at the env origin, which for a lane centred on the origin is the middle of the course, because
+the editor never called `env.reset()`; it does now, so the duck is where the run puts it (`-2.18` to `-2.27`
+against a nominal A of `-2.50`), and the menu says plainly that the duck is not a prop and cannot be dragged.
+
+Standing rule from this stretch: for any claim about what the participant can *see*, print the value that
+describes the screen (camera position, mesh extent, visibility token), not the fact that a setter returned.
