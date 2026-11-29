@@ -219,6 +219,35 @@ REW_RATE = _rew("RATE", -5.0)
 REW_FAIL = _rew("FAIL", -30.0)
 REW_WALL = _rew("WALL", -2.0)
 
+
+# The three shapes the 2026-11-29 fine-tune study forced into existence. Measured on the house policy's
+# own run curves: over 300 iterations of fine-tuning on one participant lane, obstacle_collision went
+# 15% -> 0.05%, time_out went 32% -> 99%, and goal_arrival was 0.0000 in every single one of those 300
+# iterations. `progress` pays every step at *wherever the duck currently is*, so the cheapest maximum is
+# advance slightly and survive -- which is exactly what PPO found, and why more iterations made the duck
+# go backwards (-0.33 m -> -0.38 m). All three default to 0.0/off, so every run trained before tonight is
+# still reproducible by default.
+REW_NEWGROUND = _rew("NEWGROUND", 0.0)
+"""Reward only metres never covered before (weight is per metre of new ground). Turns `be forward` into
+`get forward`, so sitting at 20% of the lane stops being an income."""
+
+REW_WAYPOINT = _rew("WAYPOINT", 0.0)
+"""Bonus per waypoint crossed for the first time in an episode. The arrival term is ~1 reachable event in
+7,000 episodes; three sub-goals at 25/50/75% put a signal inside the credit-assignment horizon."""
+
+REW_LIFE = _rew("LIFE", 0.0)
+"""Per-step living cost (negative weight). Off by default because `new_ground` already removes the
+income; this is the second lever if the duck still dawdles."""
+
+WAY_FRACTIONS = (0.25, 0.50, 0.75)
+
+COURSE_MIX = float(os.environ.get("CORRIDOR_COURSE_MIX", "0.0"))
+"""Fraction of envs that get a fresh *pool* course instead of the authored lane. Course mode puts all
+2,048 envs on one identical geometry, which leaves a fine-tune with almost no batch diversity: the policy
+std fell 0.30 -> 0.22 with entropy_coef at 0.0, and progress peaked mid-run then decayed. Mixed envs are
+legal by construction (pool courses are flood-filled, the authored lane is validated), which is why this
+is a mix rather than jitter on validated prop poses."""
+
 POOL_SIZE = 256
 """Pre-validated courses kept per env-pool. See `reset_corridor_field` for why this exists."""
 
@@ -364,9 +393,30 @@ def reset_corridor_field(
         # Course mode: one authored lane, parked slots and all. Cheap because there is nothing to
         # sample -- the flood fill already ran once when the file was read.
         poses_by_name = _course_poses_cached(env, course_file)
-        for name in _prop_prims(env):
-            row = poses_by_name.get(name, [PARK_X, park_y(_prop_prims(env).index(name)), 0.0])
+        prims = _prop_prims(env)
+        for name in prims:
+            row = poses_by_name.get(name, [PARK_X, park_y(prims.index(name)), 0.0])
             poses[name] = torch.tensor([row] * len(ids), device=device)
+        if COURSE_MIX > 0.0:
+            # A slice of envs run a flood-filled pool course instead. Both sources are validated, so no
+            # geometry here is one the validator did not approve -- that is why the diversity comes as a
+            # mix and not as jitter on the participant's own prop poses, where a 0.05 m shove can close a
+            # gap the designer was told had only 0.08 m of margin.
+            key = (num_props, clearance, fixed, seed)
+            if getattr(env, "_corridor_pool_key", None) != key:
+                env._corridor_pool = _build_course_pool(env, num_props, clearance, seed)
+                env._corridor_pool_key = key
+            pool = env._corridor_pool
+            picked = torch.randint(POOL_SIZE, (len(ids),), device=device)
+            on_course = torch.rand(len(ids), device=device) >= COURSE_MIX
+            for slot_index, name in enumerate(PROP_SLOTS):
+                if name not in poses:
+                    continue
+                poses[name] = torch.where(on_course.unsqueeze(1), poses[name], pool[picked, slot_index])
+            if not getattr(env, "_corridor_mix_printed", False):
+                env._corridor_mix_printed = True
+                print(f"[corridor] course mix on: {int(on_course.sum())} of {len(ids)} envs on the "
+                      f"authored lane this reset, the rest on pool courses (re-drawn every reset)", flush=True)
     else:
         key = (num_props, clearance, fixed, seed)
         if getattr(env, "_corridor_pool_key", None) != key:
@@ -584,6 +634,48 @@ def _wall_spawn_cfg(usd_path: str):
     return copy.deepcopy(template)
 
 
+def _lane_x(env) -> torch.Tensor:
+    """Lane-local x, 0 at the start line. Same expression `corridor_progress` uses, factored so the
+    new-ground and waypoint terms cannot drift from it."""
+    return (env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]) + HALF_L
+
+
+def corridor_new_ground(env) -> torch.Tensor:
+    """Metres of lane this env has never covered before, this step.
+
+    Stateful, and deliberately so: the whole point is a term whose value depends on history. The
+    persistent-tensor pattern is copied from `arrival_monitor`, which has run this way in production for
+    days, including re-anchoring on reset (`episode_length_buf <= 1`) so a new episode starts at its own
+    start line rather than inheriting the previous episode's furthest point.
+    """
+    seen = getattr(env, "_corridor_max_seen", None)
+    if seen is None or seen.shape[0] != env.num_envs:
+        seen = torch.full((env.num_envs,), -1.0, device=env.device)
+    x = _lane_x(env)
+    seen = torch.where(env.episode_length_buf <= 1, x, seen)
+    gain = (x - seen).clamp(0.0, 1.0)
+    env._corridor_max_seen = torch.maximum(seen, x)
+    return gain
+
+
+def corridor_waypoints(env) -> torch.Tensor:
+    """How many waypoints this env crossed *for the first time* this episode (0, 1, 2 or 3)."""
+    frac = torch.tensor(WAY_FRACTIONS, device=env.device)
+    flags = getattr(env, "_corridor_way_flags", None)
+    if flags is None or flags.shape[0] != env.num_envs:
+        flags = torch.zeros(env.num_envs, len(WAY_FRACTIONS), dtype=torch.bool, device=env.device)
+    at = (_lane_x(env) / LANE_LENGTH).unsqueeze(1)
+    flags = torch.where((env.episode_length_buf <= 1).unsqueeze(1), torch.zeros_like(flags), flags)
+    newly = (at >= frac) & ~flags
+    env._corridor_way_flags = flags | (at >= frac)
+    return newly.sum(dim=1).to(at.dtype)
+
+
+def corridor_living_cost(env) -> torch.Tensor:
+    """One per step. A negative weight makes time itself cost something."""
+    return torch.ones(env.num_envs, device=env.device)
+
+
 def corridor_progress(env) -> torch.Tensor:
     """Metres travelled down the lane, normalised.
 
@@ -591,7 +683,7 @@ def corridor_progress(env) -> torch.Tensor:
     layout convention. In a lane the thing being earned is metres along +X, and the number shown on
     stage has to be the one the duck is actually chasing.
     """
-    robot_x = (env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]) + HALF_L
+    robot_x = _lane_x(env)
     # Side effect, and deliberately driven from here: see arrival_monitor's note on why the
     # instrumentation rides on a term that demonstrably runs instead of its own zero-weight term.
     arrival_monitor(env)
@@ -1275,6 +1367,23 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         _rate = getattr(self.rewards, "command_rate", None)
         if REW_RATE != -5.0 and _rate is not None:
             _rate.weight = REW_RATE
+
+        # --- the fine-tune shapes (see REW_NEWGROUND / REW_WAYPOINT / REW_LIFE) ------------------
+        # Enabling new_ground silences the state reward rather than adding to it. Leaving `progress`
+        # live alongside it would pay the duck twice and keep the survive-where-you-are income, which is
+        # the thing being removed. `progress`'s *function* still runs: it drives arrival_monitor.
+        if REW_NEWGROUND != 0.0:
+            self.rewards.progress.weight = 0.0
+            self.rewards.new_ground = RewTerm(func=corridor_new_ground, weight=REW_NEWGROUND)
+        if REW_WAYPOINT != 0.0:
+            self.rewards.waypoints = RewTerm(func=corridor_waypoints, weight=REW_WAYPOINT)
+        if REW_LIFE != 0.0:
+            self.rewards.living_cost = RewTerm(func=corridor_living_cost, weight=REW_LIFE)
+        if REW_NEWGROUND or REW_WAYPOINT or REW_LIFE or COURSE_MIX:
+            print(f"[corridor] fine-tune shape: new_ground={REW_NEWGROUND}/m "
+                  f"waypoint={REW_WAYPOINT}@{WAY_FRACTIONS} life={REW_LIFE}/step "
+                  f"progress_weight={self.rewards.progress.weight} "
+                  f"course_mix={COURSE_MIX} (0.0 means every env runs the authored lane)", flush=True)
 
         # 6. Ends: arrived (upstream's goal arrival term keeps the credit), collided with a PROP,
         #    fell over, or leaked out of a lane that is supposed to have walls.

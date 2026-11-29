@@ -24,8 +24,10 @@ if _CORRIDOR not in _gym.registry:
         kwargs={
             "env_cfg_entry_point": "microduck_gym.corridor_env:MicroDuckCorridorEnvCfg",
             "rsl_rl_cfg_entry_point": (
-                "isaaclab_tasks.contrib.microduck_obstacle.agents.rsl_rl_ppo_cfg:"
-                "MicroDuckObstacleAvoidancePPORunnerCfg"
+                # Ours, not upstream's: the corridor's fine-tune needs hyperparameters the pre-training cfg
+                # hard-codes (entropy 0.0, lr 3e-4, no KL brake). See microduck_gym/ppo_cfg.py -- with no
+                # CORRIDOR_PPO_* set it resolves to upstream's algorithm block verbatim.
+                "microduck_gym.ppo_cfg:MicroDuckCorridorPPORunnerCfg"
             ),
         },
     )
