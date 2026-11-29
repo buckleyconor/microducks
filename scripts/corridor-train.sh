@@ -29,6 +29,32 @@ if ! SYNC=$("$(dirname "$0")/task-sync-check.sh" 2>&1); then
   exit 1
 fi
 
+# A policy is trained behind the sensor it was trained behind -- the same rule course-score.sh enforces at
+# grading time, and the fine-tune needs it *more*, not less: it is 17 minutes of gradient spent teaching an
+# observation. CURRENT is a forward-mount policy and the task's default is 'shipping', so a fine-tune that
+# inherits the default moves the duck's eyes mid-run. Measured on the same lane and the same 600 iterations:
+# shipping 50.0% crashes, forward 15.4% and best_x 1.49 -> 2.37 m. That is the observation, not the training.
+# This block must sit above the forwarder's snapshot below, or the export it makes is forwarded by nobody.
+HOUSE_LEDGER=/data/lab/policies/house/house.csv
+if [ -n "${CKPT:-}" ] && [ "${CKPT:-none}" != none ]; then
+  TRAINED_MOUNT=$(microk8s kubectl -n "$NS" exec deploy/station -- bash -lc \
+    "grep -F '$CKPT' $HOUSE_LEDGER 2>/dev/null | tail -1 | cut -d, -f4" | tr -d '\r' | tail -1)
+  if [ -n "$TRAINED_MOUNT" ] && [ -z "${CORRIDOR_MOUNT:-}" ]; then
+    export CORRIDOR_MOUNT="$TRAINED_MOUNT"
+    echo "  sensor mount: $TRAINED_MOUNT (from the house ledger -- the fine-tune keeps the ToF it was trained behind)"
+  elif [ -n "$TRAINED_MOUNT" ] && [ "${CORRIDOR_MOUNT:-}" != "$TRAINED_MOUNT" ]; then
+    echo "  [FAIL] CORRIDOR_MOUNT=$CORRIDOR_MOUNT but $CKPT was trained behind '$TRAINED_MOUNT'."
+    echo "         Fine-tuning behind a different sensor teaches the policy an observation it never had."
+    exit 1
+  elif [ -z "$TRAINED_MOUNT" ] && [ "${CKPT#/data/lab/policies/house/}" != "$CKPT" ]; then
+    echo "  [FAIL] $CKPT is in the house directory with no ledger row, so its training mount is unknown."
+    echo "         Choose a ledgered one: make house"
+    exit 1
+  else
+    echo "  sensor mount: ${CORRIDOR_MOUNT:-shipping (task default)} -- no ledger row for this checkpoint"
+  fi
+fi
+
 # Every CORRIDOR_* the caller exported rides along — see lib-corridor-env.sh for why this is not a
 # hand-picked list. The two variables the old list dropped were CORRIDOR_POOL_SLACK in training and
 # CORRIDOR_DEST_SPEED in eval, and neither failure announced itself.

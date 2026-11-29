@@ -15,7 +15,7 @@ One participant group, ~30 minutes wall clock, in three parts:
 | Phase | Budget | What they do | What runs on the GPU |
 |---|---|---|---|
 | Course layout | 12 min | Drag props into a 5.0 × 1.2 m lane, A→B, in the Isaac Sim viewport; pick a prop per slot; Validate; Save | the editor session, 1 env, kinematic props |
-| Fine-tune | 15–18 min | Watch TensorBoard climb; participants fine-tune the station's **house policy** on their own course | `CORRIDOR_COURSE_FILE=… CKPT=$(./scripts/house-current.sh) corridor-train.sh station-gui 100`, 2,048 envs, ~9.9 s/iter — the course knob is what makes "their own course" true, see §5 |
+| Fine-tune | 15–18 min | Watch TensorBoard climb; participants fine-tune the station's **house policy** on their own course | `CORRIDOR_COURSE_FILE=… CKPT=$(./scripts/house-current.sh) corridor-train.sh station-gui 100`, 2,048 envs — measured 2.97 s/iter in course mode, so 100 iters is ~5 min of GPU plus ~1 min start-up, and the block has slack or ~300 iterations in it; read §2 before changing the count, and note the 100-iteration rehearsal did not raise arrivals |
 | Watch it run | 3–5 min | Score the saved course and watch the duck take it in the viewport | `corridor-eval COURSE=…` then `gui-play` |
 
 The lane is fixed by design (D10): 5.0 m long, 1.2 m wide. Walls cost reward as the duck encroaches on
@@ -46,14 +46,26 @@ Measured on this station (DC-96Q vGPU slice, corridor task, fixed lane seed 7, f
 | Config | s/iter | peak VRAM | 200 iters | 100 iters |
 |---|---|---|---|---|
 | 2,048 envs, `nconmax=400`, valid contacts | **10.70** | 31.0 GiB | 35.7 min ✗ | **17.8 min ✓** |
+| 2,048 envs, **course mode** (`CORRIDOR_COURSE_FILE`, one authored lane) | **2.97** | 31.0 GiB | — | **5.0 min ✓** (measured 2026-11-29 20:26, fine-tune off the house policy, `rc=0`, zero dropped Newton contacts; 56 s start-up) |
 | 1,024 envs, `nconmax=1024` | 25.60 | 28.9 GiB | ✗ | ✗ (buffer size itself is the cost) |
 | 256 envs, `nconmax=400` | ~9 | — | — | — |
 
-Two things follow, and neither is negotiable at the station. First: **the block is 100 iterations at 2,048
-envs, not 200.** Second: raising `nconmax` is not how you fix dropped contacts — doubling the buffer
+Two things follow, and neither is negotiable at the station. First: **in pool mode the block is 100
+iterations at 2,048 envs, not 200** — course mode is a different budget, see the row above. Second: raising `nconmax` is not how you fix dropped contacts — doubling the buffer
 halved the throughput (10.7 → 25.6 s/iter), because MJWarp pays for the buffer, not for the contacts. If a
 run reports dropped contacts, the fix is to make the scene generate fewer of them, not to enlarge the
 buffer.
+
+**Read the third row before you plan a block, because it changes what the time buys.** The 10.70 figure is
+*pipeline* mode — a fresh validated course re-rolled per env per reset. A participant's fine-tune is not
+that: `CORRIDOR_COURSE_FILE` pins one authored lane for all 2,048 envs, and that run measured 2.97 s/iter
+with no dropped contacts, i.e. roughly **300 iterations inside the 15–18 minute budget, not 100**. Why it is
+3.3× faster is *not* established here — plausible candidates are the per-reset re-roll and the episode mix,
+and the measurement stands regardless. What is also measured, and is the reason not to just raise the
+number on faith: a 100-iteration fine-tune on `participant-demo.json` left `arrived` at 0.0% both before
+and after, while crashes went 25.5% → 0.0% and the furthest point fell from +0.10 m to −0.33 m. It stopped
+crashing by stopping. Longer blocks are the obvious lever and the one to test on stage-adjacent hardware
+before promising them, not during the event.
 
 Startup (Kit boot + scene build + newton compile) is **90–150 s** and is *not* inside the 15–18 minutes;
 `train-warm.sh` reports s/iter against completed iterations and prints its own `num_envs` header, which is

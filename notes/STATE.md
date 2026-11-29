@@ -831,3 +831,61 @@ makes ledger-it-properly or delete-it a real choice instead of a coin flip.
 
 Still open, and it is the one that matters more than the prune: the last backup is Nov 27 14:31, so the
 401 MB that survived is covered by the fixed `backup.sh` only once `make backup` actually runs.
+
+## First real walk-through of the participant fine-tune block — it found a sensor bug and a wrong number
+Ran the block end to end the way an operator would: `CORRIDOR_COURSE_FILE=/data/lab/courses/participant-demo.json
+CKPT=$(./scripts/house-current.sh) ./scripts/corridor-train.sh station-gui 100`, then scored before and after
+on the same lane. Three findings, one of them bad.
+
+**The fine-tune would have moved the duck's eyes mid-run.** `CURRENT` is a **forward**-mount policy
+(`house.csv` column 4) and the task's default is `mount = os.environ.get("CORRIDOR_MOUNT", "shipping")`,
+while the training command on the card set no mount at all. So 17 minutes of gradient would have been spent
+teaching an observation the policy never had — the exact failure `course-score.sh` already refuses at
+grading time, and the stakes are in the playbook's own row: same lane, same 600 iterations, shipping 50.0%
+crashes vs forward 15.4% and best_x 1.49 → 2.37 m. `corridor-train.sh` now reads the mount from the ledger
+the same way scoring does, exports it, refuses a contradicting `CORRIDOR_MOUNT` in the operator's shell, and
+refuses a house-directory checkpoint with no ledger row; a run-dir checkpoint (a participant's own) prints
+`no ledger row` and takes the default, which is deliberate — refusing those would block the thing
+participants actually do. Five branches tested by exec'ing a prefix of the script, no training launched:
+derive, contradict, unledgered-house-path, run-dir-path, and `CKPT=none` saying nothing. Live proof in the
+real run: `sensor mount: forward (from the house ledger…)`, `[corridor] ToF mount override 'forward':
+theta=-80 deg`, and `/proc/<pid>/environ` on three training pids showing `CORRIDOR_MOUNT=forward` and
+`CORRIDOR_COURSE_FILE=/data/lab/courses/participant-demo.json`.
+
+**A number that looks like a dropped prop isn't.** Course mode printed
+`[corridor] course meshes applied: 2 of 6 slots swapped` for a course with **3** props. The counter skips a
+slot whose chosen prop already equals that slot's default (`SLOT_ASSET_FOOTPRINT`: obstacle→traffic_cone,
+crate→cardboard_box, cylinder→bedside_table), and the demo course asks for `crate: cardboard_box` — already
+there. 3 props placed, 2 mesh swaps, correct. Say the arithmetic out loud next time; the line reads like
+"one prop went missing" and this repo has already had a real props-not-where-they-were-approved incident.
+
+**The timing in §2 is pool mode, and the fine-tune is not pool mode.** The run took `rc=0`, 297 s of
+training for 100 iterations at 2,048 envs, **2.97 s/iter** steady state, 56 s start-up, 31.0 GiB, and
+`no dropped Newton contacts` — the same scene class the 10.70 s/iter row is quoting. Course mode pins one
+authored lane for every env instead of re-rolling a validated course per env per reset; why that is 3.3×
+cheaper I have not established, and the number stands either way. Practical consequence, written into §2 and
+the agenda row: the 15–18 minute block contains ~300 iterations of fine-tuning, not 100.
+
+**And the result itself is the bad one.** Same course file (sha256 `010588f7…` in all three copies —
+`course-score.sh` stamps its own copy per row), same mount, seed 7, 8 envs, 180 s, forensics on:
+
+| policy | arrived | crashed | furthest x | course score |
+|---|---|---|---|---|
+| house `20261129T085034Z_model_299.pt` | 0.0% | 25.5% | +0.10 m (52% of lane) | 40 |
+| fine-tuned `model_398.pt` (100 iters, their lane) | 0.0% | 0.0% | −0.33 m (43%) | 39 |
+
+Arrival did not move; the duck stopped crashing by stopping, `median_finish_or_death` 45.0 s both times, and
+`mean_speed` sat at 0.05-0.06 m/s. That is the "a duck that has decided not to move" finding from the
+600-iteration study showing up at 100 iterations on a single lane, and it means the agenda's premise —
+"fine-tune on top of the house policy and hopefully improve completion" — is currently untested rather than
+merely optimistic. Raising the iteration count is the obvious lever (the budget now demonstrably allows it)
+and the reward shape is the second: this policy is on the bold-reward setting (progress=5.0 arrival=30.0
+risk=-4.0 rate=-5.0 fail=-30.0 wall=-2.0 as printed), and the `-rate` term punishes exactly the slow
+shuffling that a cautious 100-iteration update converges to. Test the lever off-stage before it goes in the
+agenda; do not discover it in front of a queue.
+
+**Also inferred from mtimes, not tested:** the `demo-legal` row (08:49:56Z) names a *run-dir* checkpoint, and
+`house.csv` has mtime 08:50:34 — 38 seconds later. So that score read no ledger row and graded a
+forward-trained policy behind the shipping sensor. Its `best_x 0.39` is a mount-mismatched number, which is
+what you would expect from a forward duck running blind; run-dir paths can still bypass the ledger today
+(the print says so), and that is the remaining hole in this rule.
