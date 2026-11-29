@@ -132,3 +132,12 @@ warm start stays comparable to NVIDIA's reference behaviour.
    and share the course their duck walks) or the reason to revisit D2 — not both at once.
 3. **P2b:** loader proof that a hand-written course actually changes duck behaviour (a prop dead
    ahead, same seed, props present vs absent) — if this does not show an effect, no front-end saves us.
+
+## Constraint found while implementing this (2026-11-29)
+
+The native-viewport route survives, but not as a floating panel: `omni.ui` content only paints on surfaces Kit
+owns (menu bar, toolbar, popup dialogs). A `ui.Window` created by a script gets a window-manager frame whose
+client area is never composited in this image — measured across `build_fn`, `parent=`, `add_child` and a
+non-disabled `dockPreference`, with Isaac Sim's own omni.ui panels rendering fine alongside. So participants
+drag props in the viewport and drive the editor from the **MicroDuck Gym menu + dialogs**, not a side panel.
+See `notes/STATE.md` for the probe evidence and `scripts/uiprobe11.py` for the working shape.

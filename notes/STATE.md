@@ -627,3 +627,29 @@ So: the authoring *logic* is done and tested; the authoring *surface* is unresol
 the event's authoring route. The honest framing for the day is that participants write a course and the
 station refuses it with a reason, which is the same rule the sim enforces — the drag-and-drop version is a
 Kit UI integration problem, not a corridor problem.
+
+## Four human probes later: floating omni.ui windows cannot be painted in this image
+The observer's reports, in order: `build_fn` windows mapped as grey boxes with a title bar and no content; a
+second window with no content stayed invisible until a widget was attached to it (so widgets auto-parent to
+the newest window, and an empty window never maps); five windows, five attachment patterns, and only
+`ui.VStack()` + `add_child` even mapped — still blank; then a dock-preference window blank too, while
+Isaac Sim's own menus, tool strip and content browser — which are omni.ui — rendered text normally.
+
+Conclusion, and it is the kind that changes the design rather than the code: **omni.ui content only paints on
+surfaces Kit owns** — the main window's menus, toolbar and popup dialogs. A `ui.Window` in this build gets a
+window-manager frame whose client area is never composited. That is not fixable from the editor, so the
+editor's shape has to change: menu commands and dialogs for verbs and verdicts, the viewport and translate
+gizmo for placement. The placement machinery is already measured good (readback exact, prim leaves correct,
+validator gating), so this is a restructuring of the panel, not a rewrite of the editor.
+
+Why every earlier guess looked plausible: `Window.__init__` is
+`Window(title, dockPreference=DockPreference.DISABLED, **kwargs)` with a fixed kwarg list (`visible`, `width`,
+`auto_resize`, `raster_policy`, …) and **no** `build_fn`, and pybind11 accepts names it then ignores — so
+`build_fn=` "worked" and drew nothing. `omni.kit.menu.utils.add_menu_items(menu, name, menu_index, ...)` wants
+`MenuItemDescription(name=…, sub_menu=…, onclick_fn=…)`; a dict is refused with
+"menu X is not a MenuItemDescription". `MessageDialog`'s first positional is **`width`**, so
+`MessageDialog("title", "text")` sets the width to a string, the constructor dies before `_widget` exists, and
+a half-built dialog sits there with a dead OK button — which is precisely what the observer saw. All three
+signatures came from the shipped Python under `/isaac-sim/extscache/...`, which is readable; the mistake all
+along was coding against the venv's `_ui.pyi` stub and the internet's older examples instead of the source
+next to the runtime. `scripts/uiprobe11.py` is the rebuilt interaction: menu + dialogs, no floating window.
