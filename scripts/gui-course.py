@@ -103,8 +103,12 @@ class EditorEnvCfg(MicroDuckCorridorEnvCfg):
                     init_state=RigidObjectCfg.InitialStateCfg(pos=(PARK_X, 0.0, 0.0)),
                 )
                 setattr(self.scene, name, cfg)
-        # The duck is not part of authoring; get it out of the way rather than through the view.
-        self.scene.robot.init_state.pos = (0.0, 3.0, 0.05)
+        # The duck stays on its start line. This line used to move it to (0, 3) "out of the way" by writing
+        # `self.scene.robot.init_state.pos`, which raised `AttributeError: _Preset object has no attribute
+        # 'init_state'` at cfg construction — the panel never opened, and the failure looked like a task
+        # registration problem. Leaving it there is the better behaviour anyway: the launch pocket and the
+        # lane-edge rule are both defined relative to where the duck actually starts, so a facilitator should
+        # be pointing at that duck, not at an empty start line with the duck parked in the next env.
 
 
 
