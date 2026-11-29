@@ -55,6 +55,19 @@ if [ "$CKPT" = "auto" ]; then
   [ -n "$CKPT" ] || { echo "no checkpoints found"; exit 2; }
 fi
 
+# Refuse rather than produce a quiet zero. Scoring alongside a 2,048-env training run does not fail loudly:
+# the play session gets starved, closes no episodes at all, and the wrapper used to report "no [corridor]
+# lines -- either no episode closed in Ns or the run died", which reads like a broken eval and is really a
+# busy GPU. One measurement made that way looked like a policy that never finishes an episode.
+BUSY=$(K -n "$NS" exec deploy/station -- bash -lc 'pgrep -f "isaaclab tr[a]in" | wc -l' 2>/dev/null | tail -1)
+if [ "${BUSY:-0}" -gt 0 ]; then
+  echo "  refusing: a training run is live on the station (match count $BUSY)."
+  echo "  An 8-env play session cannot finish a single episode against a 2,048-env run, and the"
+  echo "  resulting 'no episodes closed' looks like a policy failure rather than a busy GPU."
+  echo "  Wait for the run, or pass FORCE=1 if you accept a meaningless score."
+  [ "${FORCE:-0}" = "1" ] || exit 1
+fi
+
 echo "== scoring $CKPT"
 echo "   envs=$ENVS  seconds=$SECONDS_RUN  seed=$SEED  course=${COURSE:-seed-derived}  (fixed, play not train)"
 
