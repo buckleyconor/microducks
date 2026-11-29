@@ -12,7 +12,7 @@ K                 := microk8s kubectl
 PROFILE           ?= station-full          # station-full = 4096 envs (D6); station-gui = concurrent GUI
 ITERATIONS        ?= 500                    # overwritten by calibration results (P3)
 
-.PHONY: registry image station corridor corridor-task corridor-eval corridor-train check shell tb services svc-check offline-check mirror train calibrate lint mempool backup help knob-check course-score
+.PHONY: registry image station corridor corridor-task corridor-eval corridor-train check shell tb services svc-check offline-check mirror train calibrate lint mempool backup help knob-check course-score house
 
 help:
 	@echo "make registry   deploy/refresh the in-cluster image registry (D7)"
@@ -114,6 +114,9 @@ task-sync: ## assert the pod's tasks/ matches this repo (a stale mount trains ye
 
 knob-check: ## assert CORRIDOR_* knobs actually reach the pod (a dropped knob looks like a working run)
 	@./scripts/knob-forward-check.sh
+
+house: ## show (or freeze) the house policy every course is graded against
+	@./scripts/freeze-house.sh $(if $(CKPT),$(CKPT),--show) $(if $(ITERS),--iters $(ITERS)) $(if $(MOUNT),--mount $(MOUNT)) $(if $(NOTE),--note "$(NOTE)")
 
 course-score: ## score one participant course: legality preview, rollout, and a number to rank on
 	@./scripts/course-score.sh "$(WHO)" $(if $(COURSE),$(COURSE),--seed-derived) $(if $(BLOCK),--block $(BLOCK))
