@@ -42,13 +42,15 @@ try:
         empty = Toolbar()
         print(f"[p10] Toolbar() methods: "
               f"{[m for m in dir(empty) if not m.startswith('_')][:22]}", flush=True)
-        for m in ("build", "set_description", "setup", "initialize"):
+        # This Toolbar is the viewport's own toolbar (add_widget, DEFAULT_CONTEXT, WINDOW_NAME), not the
+        # old description-driven one, so the way in is to hand it widgets.
+        for m in ("add_widget", "build", "set_description", "setup", "initialize"):
             fn = getattr(empty, m, None)
             if not callable(fn):
                 continue
-            for arg in (desc, [desc]):
+            for arg in ([], ui.Label("H1 toolbar label"), desc, [desc]):
                 try:
-                    fn(arg)
+                    fn(arg[0] if m == "add_widget" and arg else arg) if False else fn(*arg) if isinstance(arg, list) and m == "add_widget" else fn(arg)
                     outcome.append(f"H1 Toolbar().{m}({'list' if isinstance(arg, list) else 'dict'}) -> constructed")
                     made = empty
                     break
@@ -101,6 +103,7 @@ try:
         ((), {"title": "H3 Kit dialog", "text": "H3 dialog text", "button_labels": ["OK"]}),
         ((), {"title": "H3 Kit dialog", "text": "H3 dialog text", "buttons": ["OK"]}),
         ((), {"title": "H3 Kit dialog", "text": "H3 dialog text"}),
+        ((), {}),
     ]
     for cls in ("MessageDialog", "InputDialog", "OptionsDialog", "FormDialog"):
         klass = getattr(pd, cls, None)
@@ -109,8 +112,22 @@ try:
         for pos, kw in shapes:
             try:
                 made = klass(*pos, **kw)
+                # MessageDialog exposes set_message/show rather than constructor text, so finish the job.
+                for setter in ("set_message",):
+                    fn = getattr(made, setter, None)
+                    if callable(fn):
+                        try:
+                            fn("H3 dialog text via set_message")
+                        except Exception:  # noqa: BLE001
+                            pass
+                show = getattr(made, "show", None)
+                if callable(show):
+                    try:
+                        show()
+                    except Exception:  # noqa: BLE001
+                        pass
                 outcome.append(f"H3 pd.{cls}({','.join(map(repr, pos))} "
-                               f"{','.join(kw)}) -> constructed")
+                               f"{','.join(kw)}) -> constructed, show() called")
                 break
             except Exception:  # noqa: BLE001
                 continue
