@@ -15,9 +15,15 @@ K="microk8s kubectl"
 . "$(dirname "$0")/lib-corridor-env.sh"
 
 VARS=("$@")
+# CORRIDOR_COURSE_FILE is not a tuning knob but it is the same failure mode: the agenda promises
+# participants fine-tune "on their own course", and only this variable makes that true -- a run without it
+# looks identical on TensorBoard. Unset locally means SKIP, so listing it costs nothing until someone
+# exports it. (Comment sits above the array on purpose: a `#` line inside a backslash-continued array
+# literal is a line-continuation question nobody should have to answer at 8pm.)
 [ ${#VARS[@]} -gt 0 ] || VARS=(CORRIDOR_MOUNT CORRIDOR_POOL_SLACK CORRIDOR_NUM_PROPS \
                              CORRIDOR_DEST_SPEED CORRIDOR_EPISODE_S CORRIDOR_FIXED CORRIDOR_SEED \
-                             CORRIDOR_NCONMAX ENV_STATION_GUI ENV_STATION_FULL)
+                             CORRIDOR_NCONMAX ENV_STATION_GUI ENV_STATION_FULL \
+                             CORRIDOR_COURSE_FILE)
 
 # The eval wrapper passes knobs as `export` statements inside a bash -lc payload; the train wrapper
 # passes them as `env` argv. Both shapes are checked, because they break differently: a quoting slip in

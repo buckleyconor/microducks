@@ -15,7 +15,7 @@ One participant group, ~30 minutes wall clock, in three parts:
 | Phase | Budget | What they do | What runs on the GPU |
 |---|---|---|---|
 | Course layout | 12 min | Drag props into a 5.0 × 1.2 m lane, A→B, in the Isaac Sim viewport; pick a prop per slot; Validate; Save | the editor session, 1 env, kinematic props |
-| Fine-tune | 15–18 min | Watch TensorBoard climb; participants fine-tune the station's **house policy** on their own course | `corridor-train station-gui 100`, 2,048 envs, ~9.9 s/iter |
+| Fine-tune | 15–18 min | Watch TensorBoard climb; participants fine-tune the station's **house policy** on their own course | `CORRIDOR_COURSE_FILE=… CKPT=$(./scripts/house-current.sh) corridor-train.sh station-gui 100`, 2,048 envs, ~9.9 s/iter — the course knob is what makes "their own course" true, see §5 |
 | Watch it run | 3–5 min | Score the saved course and watch the duck take it in the viewport | `corridor-eval COURSE=…` then `gui-play` |
 
 The lane is fixed by design (D10): 5.0 m long, 1.2 m wide. Walls cost reward as the duck encroaches on
@@ -221,7 +221,15 @@ python3 scripts/course-score.py preview --course-file /data/lab/courses/jane.jso
 # /data/lab/policies/house/model_599.pt is a file that has never existed, and train-warm.sh now refuses
 # a warm-start path that isn't a file rather than dying two minutes into the run.
 HOUSE=$(./scripts/house-current.sh)                     # CURRENT frozen policy (trained on the RANDOM pool)
-CKPT=$HOUSE ./scripts/corridor-train.sh station-gui 100
+# CORRIDOR_COURSE_FILE is the knob that makes "fine-tune on their own course" true. Leave it out and the
+# block still runs, still prints plausible reward curves, and trains on the random pool instead -- 17 good
+# minutes that are not the 17 minutes the agenda promised. It reaches the pod because corridor-train.sh
+# forwards every CORRIDOR_* (see lib-corridor-env.sh), and that claim is checked, not assumed:
+#   CORRIDOR_COURSE_FILE=/data/lab/courses/jane.json ./scripts/knob-forward-check.sh CORRIDOR_COURSE_FILE
+CORRIDOR_COURSE_FILE=/data/lab/courses/jane.json CKPT=$HOUSE ./scripts/corridor-train.sh station-gui 100
+# Who grades what, because participants ask: the fine-tuned checkpoint is THEIR duck and it is what the
+# viewport shows (gui-play / make watch with CKPT=<their run>). The leaderboard number is produced by the
+# frozen house policy on their course, so a score ranks courses rather than training runs -- see §4b.
 
 # Scoring always names its checkpoint. `auto` (newest checkpoint) is a development convenience and it bit
 # once already: mid-run it resolves to model_0.pt, i.e. iteration zero of an untrained policy, which scores
