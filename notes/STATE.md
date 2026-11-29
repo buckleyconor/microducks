@@ -889,3 +889,45 @@ agenda; do not discover it in front of a queue.
 forward-trained policy behind the shipping sensor. Its `best_x 0.39` is a mount-mismatched number, which is
 what you would expect from a forward duck running blind; run-dir paths can still bypass the ledger today
 (the print says so), and that is the remaining hole in this rule.
+
+## The two levers tested, and neither one buys an arrival
+Ran the two 300-iteration fine-tunes back to back off `CURRENT`, same lane
+(`participant-demo.json`, sha256 `010588f7…`), same forward mount on every train *and* every score, seed 7,
+8 envs, 180 s. `rc=0` both, 2.63 s/iter, 31 GiB, no dropped contacts, 823 s wall each including start-up.
+B's applied weights are printed in its own log (`progress=12.0 arrival=80.0 risk=-2.0 rate=-5.0 fail=-10.0
+wall=-2.0`), which is the only reason the comparison is trustworthy.
+
+| policy | arrived | crashed | furthest x | course score |
+|---|---|---|---|---|
+| house `model_299.pt` (baseline) | 0.0% | 25.5% | +0.10 m (52%) | 40 |
+| 100 iters, current weights | 0.0% | 0.0% | −0.33 m (43%) | 39 |
+| A: 300 iters, current weights | 0.0% | 0.0% | −0.38 m (42%) | 40 |
+| B: 300 iters, bold weights | 0.0% | 2.4% | −0.13 m (47%) | 37 |
+
+Three things come out of this and none of them is what the agenda assumes.
+
+1. **Neither lever moved completion.** Arrivals: zero, four configs. Triples the iterations on the same
+   weights and the duck goes *backwards* (−0.33 → −0.38 m) while staying at 0% crashes; bolder weights buy
+   progress relative to A (+0.25 m) and bring the crashing back (2.4%), still short of the unmodified house
+   policy. The ordering *within* training agrees: median_x A −1.35 m vs B −0.58 m, so the reward shape is
+   doing something real — it just isn't enough, on this lane.
+2. **The metric cannot see the thing it is meant to measure.** A scored rollout at 8 envs × 180 s is ≈50
+   episodes; the training runs produced 1 arrival in 6,836 (A) and 1 in 7,135 (B) episodes with `best_x
+   2.40 m` and a 22.8 s arrival time for B — arrival is reachable at roughly 1 in 7,000, so at 50 episodes
+   the expected count is 0.007 and `arrived=0.0%` is the *arithmetic*, not a verdict on the course or the
+   duck. `furthest x` resolved a difference on the same rollouts where `arrived` could not. Either the demo
+   metric becomes progress (`furthest x` / % of lane), or scoring needs ~32+ envs to stand any chance of
+   seeing a sub-1% rate — and a card that reports 0.0% for every course a participant designs is a card that
+   tells them their work did nothing.
+3. **Hypothesis worth testing before the event, not on stage:** the house policy does better on this lane
+   *before* any fine-tuning because the lane is punishing in exactly the way the reward punishes — tightest
+   gap 0.38 m, +0.08 m margin over duck+stride, the preview literally says "tight — good course, expect
+   crashes". A cautious gradient update on a lane where every advance risks `risk` and `fail` converges on
+   not advancing, which is what A is. On the seed-7 reference lane the same `model_299` policy scores
+   arrived 4.3% / `best_x 2.40`, so the policy can arrive; the fine-tune is being asked to improve on a
+   course that makes forward motion locally irrational. The cheap test is the one I did not have time for:
+   fine-tune on a *passable-with-margin* course and score there, versus on the tight one.
+
+Also: `model_400.pt` and `model_500.pt` survive in both fine-tune dirs, so the trajectory question — does
+the fine-tune peak early and then decay into freezing — is answerable with two 6-minute scores and no
+training. That is the next experiment if someone wants the mechanism rather than the headline.
