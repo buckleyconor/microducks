@@ -577,6 +577,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             # the nearest placed prop. A crash with no prop within touching distance is a false positive.
             "speed_sum": 0.0,
             "speed_n": 0,
+            "crash_fast": 0, "crash_slow": 0, "crash_fast_x": 0,
             "reset_ret": [], "reset_gap": [], "reset_far": [], "reset_tot": [],
             "corr_n": 0, "corr_sx": 0.0, "corr_sy": 0.0,
             "corr_sxx": 0.0, "corr_syy": 0.0, "corr_sxy": 0.0,
@@ -831,6 +832,25 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         rows = closed.nonzero().flatten()
         st["episodes"] += int(len(rows))
         st["arrived"] += int(st["reached"][rows].sum())
+        # Crash timing, split. A crash inside the first second of an episode is not a duck that drove into
+        # a prop: the launch-pocket rule forbids any prop within 0.8 m of the start line, and the duck
+        # covers ~0.12 m/s, so it cannot reach one that fast. Those are almost certainly the reset event
+        # putting props down while the duck is still at its previous position, which makes the contact
+        # sensor fire for one step and kills the episode before the policy has acted. It matters twice over:
+        # it inflates the crash rate that participants see, and it hands the value function a failure
+        # signal no action caused. Forensics alone could not tell these apart — both show a prop
+        # overlapping the duck, because during that transient one genuinely is.
+        life = st["steps"][rows] * env.step_dt
+        crashed_rows = rows[st["crashed"][rows]]
+        if len(crashed_rows):
+            lt = st["steps"][crashed_rows] * env.step_dt
+            st["crash_fast"] += int((lt < 1.0).sum())
+            st["crash_slow"] += int((lt >= 1.0).sum())
+            st["crash_fast_x"] += int(
+                ((lt < 1.0) & (st["max_x"][crashed_rows] < START[0] + corridor.LAUNCH_POCKET + 0.35)).sum()
+            )
+            del lt
+        del life
         st["crashes"] += int(st["crashed"][rows].sum())
         st["exits"] += int(st["exited"][rows].sum())
         # Split the two ways an episode can leave the lane. Sideways is a driving failure; past-the-end
@@ -926,6 +946,12 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
                 line += (
                     f"  sensor_prop_corr: r={r:+.2f} (n={n})"
                     f" frames_with_any_return={100.0 * st['seen_rate_sum'] / max(1, st['seen_rate_n']):.0f}%"
+                )
+            if st["crash_fast"] + st["crash_slow"]:
+                tot = st["crash_fast"] + st["crash_slow"]
+                line += (
+                    f"  crash_timing: instant={st['crash_fast']} ({100.0 * st['crash_fast'] / tot:.0f}%)"
+                    f" in_pocket={st['crash_fast_x']} driven={st['crash_slow']}"
                 )
             if st["tof_n"]:
                 line += (
@@ -1189,6 +1215,25 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
 
         # 7. The lane is 1.2 m wide, so 14 m of env spacing is generous; keep it, because the props
         #    parked outside the lane still belong to an env and envs must not share geometry.
+        # --- sensor mount experiment (`CORRIDOR_MOUNT`) -------------------------------------------
+        # Measured on the shipping mount, convention-free: at spawn the nearest valid return is 0.28 m
+        # while the nearest prop is 0.90 m away, 88% of all returns land inside 0.6 m, and the sensor's
+        # nearest return correlates with the true prop distance at r=+0.26 over 5,166 samples. The reason
+        # is in the offset quaternion: a 180-degree flip about (0.819, 0, 0.574), which sends the optical
+        # axis to (-0.94, 0, +0.34) in the mount frame — backwards and up. Rotating the mount is not a
+        # fidelity tweak: it makes the sim disagree with the real duck's hardware, so this is an opt-in
+        # experiment and never the default. `backward` is a deliberate control that should reproduce
+        # today's numbers; if the metric cannot separate `forward` from `backward`, the metric is broken
+        # rather than the mount, and that is the cheaper thing to learn first.
+        mount = os.environ.get("CORRIDOR_MOUNT", "shipping")
+        if mount != "shipping":
+            theta = {"forward": -80.0, "backward": 100.0}[mount]
+            half = math.radians(theta) / 2.0
+            self.scene.head_tof.offset.rot = (math.cos(half), 0.0, math.sin(half), 0.0)
+            axis = (-math.sin(math.radians(theta)), 0.0, -math.cos(math.radians(theta)))
+            print(f"[corridor] ToF mount override '{mount}': theta={theta:+.0f} deg about +Y, "
+                  f"optical axis now ({axis[0]:+.2f}, {axis[1]:+.2f}, {axis[2]:+.2f}) in the mount frame")
+
         self.scene.env_spacing = 14.0
 
         # 8. Contact buffers. Upstream sizes nconmax for eight small objects in an open field; a 5 m

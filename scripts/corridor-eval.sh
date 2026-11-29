@@ -24,6 +24,8 @@
 set -uo pipefail
 
 NS=microduck-gym
+# shellcheck source=lib-corridor-env.sh
+. "$(dirname "$0")/lib-corridor-env.sh"
 CKPT="${1:-}"
 ENVS="${2:-32}"
 SECONDS_RUN="${3:-180}"
@@ -56,15 +58,16 @@ fi
 echo "== scoring $CKPT"
 echo "   envs=$ENVS  seconds=$SECONDS_RUN  seed=$SEED  course=${COURSE:-seed-derived}  (fixed, play not train)"
 
+FWD=$(corridor_forward_exports)
+
 # NB: no positional arguments through `bash -lc` here -- with `bash -lc 'cmd' x`, x becomes $0, not
 # $1, and an interpolated-empty checkpoint is a confusing way to spend a debug session. The path is a
 # local path we control, so interpolating it is fine.
 K -n "$NS" exec deploy/station -- bash -lc "
   cd /workspace/isaaclab
   export PYTHONPATH=/data/lab-tasks CORRIDOR_FIXED=1 CORRIDOR_SEED=$SEED
+  $FWD
   ${COURSE:+export CORRIDOR_COURSE_FILE=$COURSE}
-  ${CORRIDOR_TRACE:+export CORRIDOR_TRACE=$CORRIDOR_TRACE CORRIDOR_TRACE_EVERY=${CORRIDOR_TRACE_EVERY:-25}}
-  ${CORRIDOR_TELEPORT_Y:+export CORRIDOR_TELEPORT_Y=$CORRIDOR_TELEPORT_Y}
   timeout $((SECONDS_RUN + 150)) uv run --project /workspace/isaaclab --no-sync isaaclab play \\
     --task IsaacContrib-Corridor-MicroDuck --rl_library rsl_rl \\
     --checkpoint '$CKPT' --num_envs $ENVS --visualizer none > $LOG 2>&1
