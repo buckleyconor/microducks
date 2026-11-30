@@ -1137,3 +1137,61 @@ trajectory check that used to be a hypothesis ("does the fine-tune peak early an
 answerable with two 6-minute scores and no training") is now answered: **yes, it can, within one run.**
 Checkpoint selection is therefore part of the recipe, and a 300-iteration fine-tune should be scored at more
 than its last iteration before anything is frozen into `house.csv`.
+
+## `arrived` was unreachable: the destination command parks the duck 20 cm short of B, and the fix is 46% → not 0.7%
+The margin ladder was the plan — score the *same* policy on lanes with validator margin +0.19 m and +0.28 m,
+built with `corridor.difficulty` and shipped as `medium-lane.json` / `open-lane.json`. It produced the
+crash half of the ladder cleanly and then produced a number that could not be true:
+
+```
+margin +0.28 m:  crashed 0.0%   median_x +2.32 m   best_x +2.36 m   arrived 0.0%
+```
+
+A duck that crosses 99% of the lane without crashing once, in 307 episodes, and never "arrives". The reason is
+two thresholds set by different people. `MicroDuckNavigationCommand` stops requesting motion once the duck is
+within `destination_tolerance = 0.2` m of its destination ("request a stop for the rest of the episode after
+arrival" — and `MicroDuckWalkingAction` turns a zero request into zero command, bypassing the acceleration
+limits), while `reached_finish` and the monitor's sticky flag want `x >= FINISH[0] − 0.10` = **+2.40 m**
+against a lane whose B is +2.50 m. The command therefore parks the duck at ~+2.30 m and the flag needs
++2.40 m: **a duck that obeys its destination can never be recorded as arriving**, and every `arrived` event
+this project has ever counted is a coast-over — which is why they all looked like fast, rare, 23–40 s
+events, and why `best_x = 2.40` showed up only on rows that had arrivals.
+
+Two knobs now exist, one per direction of the fix, both defaulting to today's behaviour:
+`CORRIDOR_ARRIVE_TOL` (count the park as an arrival) and `CORRIDOR_STOP_RADIUS` (make the duck walk to the
+line). The env also prints the pair on start-up and **warns when they disagree**, because the failure mode is
+silent — the column stays plausible and the conclusion ("the duck cannot finish this lane") is flat wrong:
+
+```
+[corridor] arrival threshold: x >= 2.40 m (tolerance 0.10); navigation command stops the duck within
+0.20 m of B (x >= 2.30 m)  <-- WARNING: ... `arrived` can only count coast-overs ...
+```
+
+Measured on the same checkpoints, the two fixes agree, which is what makes this a finding rather than a
+definition change:
+
+| lane | policy | envs | fix | arrived | crashed | arrival median / p95 |
+|---|---|---|---|---|---|---|
+| authored (+0.08 m margin) | fast-trained | 128 | none (old) | **0.9%** | 59.7% | — |
+| authored | fast-trained | 128 | `ARRIVE_TOL=0.20` | **46.4%** | 51.7% | 21.1 / 24.9 s |
+| authored | fast-trained | 128 | `STOP_RADIUS=0.05` | **46.9%** | 51.2% | 22.4 / 25.8 s |
+| open (+0.28 m) | soft-slow | 32 | `ARRIVE_TOL=0.20` | 99.3% | 0.7% | 21.3 s |
+| open (+0.28 m) | soft-slow | 32 | `STOP_RADIUS=0.05` | **87.4%** | **0.4%** | 21.8 / 31.3 s |
+
+Two independent corrections producing 46.4% and 46.9% on the same rollouts is the confirmation: the ducks were
+finishing all along and the scoreboard was not counting them. The remaining ceiling on the authored lane is
+crashing (51.2%), not the clock and not the sensor, and the open-lane row (87.4% strict arrival, 0.4% crashes,
+p95 31.3 s of a 45 s cap) says what the ceiling is when the geometry allows the manoeuvre.
+
+The crash half of the margin ladder, measured under the *old* metric and therefore a conservative lower
+bound on everything: margin +0.08 m → 55.1% crashed; +0.19 m → 46.0%; +0.28 m → **0.0%**, same policy, same
+seed, same lane length. And the checkpoint sweep on the 0.30 run came back with a peak one checkpoint wide:
+`model_300` best_x +0.21 m (the warm start, not yet trained), `model_400` +2.40 m with an arrival and 89.2%
+crashes (the peak), `model_500` +2.36 m at 15.3% crashes (already retreating), `model_598` +0.20 m at 2.5%
+(frozen). Newest is the worst of the four.
+
+Two consequences for the harness before anything else is believed: score at **128 envs** (1,157 episodes per
+cell, so a rate like 46.9% has error bars rather than vibes — at 32 envs it cannot), and never take "the
+newest checkpoint" from `train-warm.sh`'s `ls -t` branch or `corridor-eval.sh auto` without scoring it
+against its neighbours. `house.csv` still points at `20261129T085034Z_model_299.pt`; the freeze decision is
+now a real one to make, with real numbers behind it.
