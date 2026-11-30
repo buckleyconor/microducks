@@ -1270,3 +1270,69 @@ Which makes the freeze decision concrete and, for the first time, backed by a sa
 the lane the participants are authoring against and crashes 17%, versus the currently shipped house duck at
 0% arrivals in 673 episodes. Still not frozen — that changes what every participant score is normalised
 against, and it is an event decision, not a cleanup.
+
+## Frozen: `20261130T145830Z_model_598.pt`, crawl-only — and what a participant's 18 minutes actually buys
+House policy is now `/data/lab/policies/house/20261130T145830Z_model_598.pt` (ledger row 4, mount `forward`,
+agent-cfg sidecar copied). Crawl-only by decision: commanding it at 0.32–0.40 m/s buys earlier finishes and
+nothing else (46.9% vs 45.0% arrivals, overlapping intervals) while tripling crashes (51.2% vs 16.8%). Its
+headline number is measured **knobless** — no `CORRIDOR_ARRIVE_TOL`, no `CORRIDOR_STOP_RADIUS`, no speed —
+because the arrival tolerance is now *derived* from the command's own `destination_tolerance` rather than set
+beside it, so the two cannot drift apart again: `arrived 46.4% ±3.8, crashed 15.1%, n=661`.
+
+Two provenance caveats, both in the ledger note. `CORRIDOR_COURSE_MIX` is the fraction of resets sent to the
+*pool*, not to the authored lane, so the 0.25 this policy was trained with means 75% of its gradient saw
+`participant-demo.json` — the mix flag reads backwards from the way its name suggests and the printed line is
+the only place that says which is which. And the check that this is not homework: scored on `medium-lane`
+(margin +0.19 m, a layout it never trained on) it returns **64.9% ±3.5 arrived, 10.8% crashed**, which is the
+clearance law's own prediction for that margin to within 2.5 points. The demo-lane number is geometry, not
+memorisation.
+
+### A success was filed under "failure": `arrived` was a `terminated`, not a `time_out`
+`self.terminations.arrived` was built as `DoneTerm(func=reached_finish, time_out=False)`, and Isaac gives an
+episode only two endings — `terminated` (the duck failed) and `time_out` (it stopped for a reason that is not
+the duck's fault). Two reward terms read the failure bucket: `failure` (`mdp.terminated_penalty`, weight −30)
+charges exactly once whenever `terminated` is set, and `goal_arrival` (`NavigationGoalArrival`) gates its
+payout on `~termination_manager.terminated`, updating `_safe` *before* it computes the event. So on the step a
+duck reached B, arriving paid **nothing** and then cost **30**. Under the historical 0.10 m tolerance reaching
+B was a ~1-in-150 event, so the inverted incentive fired about as often as anyone could notice. Aligning the
+tolerance made arrivals ~46% of episodes and the mislabel became load-bearing. Now `time_out=True`; TensorBoard
+confirms the fix on a live fine-tune (`goal_arrival` 0.0000 → **+0.0926**/episode, `failure` −0.083, arrivals
+10.6% of training episodes). Same class as the bug `reached_finish`'s own docstring was written to prevent —
+a success tallied as a failure — one layer further down.
+
+### Four measured 18-minute blocks, and all four made the duck worse
+Every cell is 240 iterations at 2,048 envs (`station-gui`, 654–825 s of training, which is what 18 minutes
+buys) scored on `participant-demo.json`, seed 7, knobless. Baseline is the frozen policy's own 46.4%.
+
+| cell | start | arrived | crashed | furthest x |
+|---|---|---|---|---|
+| naive recipe, seed 42 | scratch (`CKPT` unset) | 0.0% | 0.2% | −0.12 m |
+| naive recipe, seed 43 | scratch | 0.0% | 0.0% | −0.33 m |
+| guided recipe | scratch | 0.0% | 6.2% | −0.08 m |
+| **guided recipe** | **the frozen duck** | **0.0%** | 4.2% | **+1.16 m** |
+
+Scoring the fine-tuned run's own intermediate checkpoints gives the shape of the damage: 46.4% at iteration
+600 (the frozen duck itself), **18.2%** at 700, **2.4%** at 800, **0.0%** at 837 — a monotone collapse with
+more than half the arrivals gone inside the first 100 iterations. Note the two failure modes are different:
+from scratch the duck never leaves the launch pocket (best_x −0.1 to −0.3 m in 240 iterations, so an 18-minute
+from-scratch block is not a bad duck, it is no duck at all), while warm-started it still walks to +1.16 m and
+simply stops finishing. The training curves say why: `mean_reward` goes +0.79 → −10.9, `blocked_fraction`
+0.18 → 0.78, `time_out` terminations 0.4% → 76%, and `mean_std` barely moves (0.498 → 0.503) — this is not
+exploration collapse, it is a policy being paid to be careful at 0.13 m/s, where lateral authority is
+0.35 × v ≈ 0.05 m/s and the lane's dodge is not physically available.
+
+**So the answer to "what margin can a participant's block buy" is: not arrivals.** Measured headroom from the
+frozen checkpoint on a +0.08 m lane at the crawl band is −46 points, and it is monotone in iterations. The
+levers that do move the number are (a) *course clearance* — the same duck, no training, returns 64.9% at
++0.19 m and 98.7% at +0.26 m — and (b) *training at the speed band that grants lateral authority*, which is
+how this policy got its arcs in the first place and why it still plays well at crawl: the crawl-band 46% is a
+transfer gift from fast-band training, and fine-tuning at crawl spends the gift without earning it back.
+
+Three harness consequences. `corridor-train.sh` with no `CKPT` trains from scratch and says so only in a
+banner line (`warm start : <none> [none -- training from scratch (explicit)]`); it should default to
+`house-current.sh` or require an explicit opt-out, because three of the four cells above were accidental
+from-scratch runs. The mount guard's catch-all printed "no ledger row for this checkpoint" on the healthy
+path — the branch where the ledger had answered and agreed fell through to the warning text — now a separate
+branch that says "matches the house ledger row". And the fine-tune agenda itself needs restating: if a block
+is scored on arrivals, the block should not be 240 crawl-band iterations on a needle lane, because that is
+now a measured way to get 0%.

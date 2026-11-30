@@ -198,18 +198,40 @@ def _draw_course(rng: random.Random, num_props: int, clearance: float):
 # because a scored rollout wants the diagnosis and has no agenda to keep; training leaves it off.
 FORENSICS = os.environ.get("CORRIDOR_FORENSICS", "0") == "1"
 
-# `CORRIDOR_ARRIVE_TOL=m`: how close to B counts as an arrival. Default is today's behaviour (0.10 m), so a
-# run that doesn't set the knob is bit-comparable with every row already on `results.csv`.
+# `CORRIDOR_ARRIVE_TOL=m`: how close to B counts as an arrival. Unset means "whatever the navigation command
+# itself uses", which is the fix; the explicit knob stays for reproducing rows scored before it.
 #
-# The knob exists because the two arrival numbers in this task are set by different people. The navigation
-# command stops requesting motion once the duck is within `destination_tolerance` (upstream: 0.2 m, and its
-# own docstring says "request a stop for the rest of the episode after arrival"), while `reached_finish` and
-# the monitor's sticky flag want x >= FINISH[0] - 0.10. B is at +2.50 m, so the command parks the duck at
-# ~+2.30 m and the flag needs +2.40 m: a duck that obeys its destination can never be recorded as arriving,
-# and the only `arrived` events a scoreboard can show are the ones that coasted the last 10 cm. Measured: an
-# open lane (validator margin +0.28 m) scored `crashed 0.0%`, `median_x +2.32 m`, `best_x +2.36 m`,
-# `arrived 0.0%` -- the duck walked the whole lane, parked, and was counted as a non-finish.
+# The mismatch this closes was silent. The navigation command stops requesting motion once the duck is within
+# `destination_tolerance` (upstream: 0.2 m; its own docstring says "request a stop for the rest of the episode
+# after arrival"), while `reached_finish` and the monitor's sticky flag wanted x >= FINISH[0] - 0.10. B is at
+# +2.50 m, so the command parked the duck at ~+2.30 m and the flag needed +2.40 m: a duck that obeys its
+# destination can never be recorded as arriving, and the only `arrived` events a scoreboard could show were
+# coast-overs of the last 10 cm. Measured, same rollouts, same policy: `arrived 0.9%` under the old pair of
+# thresholds and 46.4% / 46.9% under the two ways of fixing it (raise the tolerance to the stop radius, or
+# lower the stop radius with `CORRIDOR_STOP_RADIUS` so the duck has to walk to the line).
+#
+# So the arrival tolerance is now *derived* from the command rather than set beside it. That is the only
+# arrangement in which the two cannot drift apart again, and it is why the number printed at start-up is
+# worth reading: an `arrived` column that is quietly counting only coast-overs looks exactly like a duck
+# that cannot finish a lane.
 ARRIVE_TOL = float(os.environ["CORRIDOR_ARRIVE_TOL"]) if os.environ.get("CORRIDOR_ARRIVE_TOL") else None
+
+
+def stop_radius(env) -> float:
+    """How close to its destination the navigation command demands before it stops requesting motion."""
+    try:
+        return float(env.command_manager.get_term("base_velocity").cfg.destination_tolerance)
+    except Exception:  # noqa: BLE001 -- a cfg field nobody can read must not stop a run
+        return float("nan")
+
+
+def arrive_tolerance(env) -> float:
+    """How close to B counts as an arrival: the knob if set, else the command's own stop radius."""
+    if ARRIVE_TOL is not None:
+        return ARRIVE_TOL
+    r = stop_radius(env)
+    return r if r == r else 0.10  # nan check: fall back to the historical 0.10
+
 
 
 # `CORRIDOR_TOF_DEAD=1`: the near-field probe. The crash forensics say most crashes deliver no return within
@@ -717,7 +739,7 @@ def corridor_progress(env) -> torch.Tensor:
     return robot_x.clamp(0.0, LANE_LENGTH) / LANE_LENGTH
 
 
-def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -> torch.Tensor:
+def arrival_monitor(env, print_every: int = 64) -> torch.Tensor:
     """Log how often the duck actually finishes the lane. Returns zeros; called for its side effect
     from `corridor_progress` rather than as its own term.
 
@@ -821,21 +843,18 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         env._corridor_stats = st
 
     x = env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]
-    tol = ARRIVE_TOL if ARRIVE_TOL is not None else finish_tolerance
+    tol = arrive_tolerance(env)
     if not st.get("arrive_tol_printed"):
-        # Say what the run counted, and say so when the two thresholds disagree. The failure this guards is
-        # silent: a mismatch makes `arrived` unreachable-by-construction, every number in the column plausible,
-        # and the conclusion "the duck can't finish the lane" completely wrong.
-        try:
-            stop_r = float(env.command_manager.get_term("base_velocity").cfg.destination_tolerance)
-        except Exception:  # noqa: BLE001 -- a cfg field we cannot read must not stop a run
-            stop_r = float("nan")
-        print(f"[corridor] arrival threshold: x >= {FINISH[0] - tol:.2f} m (tolerance {tol:.2f}); "
+        # Say what the run counted, and say so loudly when someone has overridden the tolerance below the
+        # radius the command stops at. The failure this guards is silent: the column stays plausible and the
+        # conclusion "the duck cannot finish this lane" is flat wrong.
+        stop_r = stop_radius(env)
+        print(f"[corridor] arrival threshold: x >= {FINISH[0] - tol:.2f} m (tolerance {tol:.2f}"
+              f"{'' if ARRIVE_TOL is not None else ', = the command stop radius'}); "
               f"navigation command stops the duck within {stop_r:.2f} m of B "
               f"(x >= {FINISH[0] - stop_r:.2f} m)"
               + ("  <-- WARNING: the command parks the duck short of the arrival threshold, so `arrived` "
-                 "can only count coast-overs; set CORRIDOR_ARRIVE_TOL >= the stop radius or lower "
-                 "destination_tolerance" if stop_r > tol + 1e-9 else ""), flush=True)
+                 "can only count coast-overs" if stop_r == stop_r and stop_r > tol + 1e-9 else ""), flush=True)
         st["arrive_tol_printed"] = True
     st["reached"] |= x >= FINISH[0] - tol
     st["crashed"] |= prop_collision_after_grace(env, float(os.environ.get("CORRIDOR_CRASH_GRACE_S", "0.5")))
@@ -1431,7 +1450,7 @@ def reached_finish(env, tolerance: float | None = None) -> torch.Tensor:
     value function should not bootstrap off whatever follows it.
     """
     x = env.scene["robot"].data.root_link_pos_w.torch[:, 0] - env.scene.env_origins[:, 0]
-    return x >= FINISH[0] - (tolerance if tolerance is not None else (ARRIVE_TOL if ARRIVE_TOL is not None else 0.10))
+    return x >= FINISH[0] - (tolerance if tolerance is not None else arrive_tolerance(env))
 
 
 def probe_place_duck(env, env_ids, offset_y: float = 0.70, height: float = 0.06) -> None:
@@ -1626,12 +1645,11 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
                   f"(was {lo_old}-{hi_old})")
 
         # `CORRIDOR_STOP_RADIUS=m`: how close to B the *command* demands before it stops requesting motion.
-        # Upstream is 0.20 m, which is why a duck that obeys its destination parks at +2.30 while `arrived`
-        # wants +2.40 (see `ARRIVE_TOL`). Lowering it is the alternative fix to raising the arrival tolerance:
-        # instead of calling the 20 cm park an arrival, make the duck walk to the line. Kept behind a knob
-        # because it changes the command the walker was trained against, so it is a behaviour question, not a
-        # bookkeeping one -- and because overrun past B risks the far-end `lane_exit` branch, which is exactly
-        # what the cell measures.
+        # Upstream is 0.20 m. The arrival threshold now follows this number (see `arrive_tolerance`), so the
+        # usual reason to lower it is to make the duck walk all the way to the line rather than park 20 cm
+        # short and be credited with finishing -- a behaviour question, not a bookkeeping one, since it moves
+        # the command the walker was trained against. Overrun past B risks the far-end `lane_exit` branch,
+        # which is one of the things the cell measures.
         if os.environ.get("CORRIDOR_STOP_RADIUS"):
             cmd = self.commands.base_velocity
             old = cmd.destination_tolerance
@@ -1640,7 +1658,19 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
                   f"(was {old:.2f} m)")
 
         self.terminations.field_boundary = DoneTerm(func=lane_exit, time_out=True)
-        self.terminations.arrived = DoneTerm(func=reached_finish, time_out=False)
+        # `arrived` must be filed under time_out, not terminated. Isaac gives an episode only two ways to
+        # end -- `terminated` (the duck failed) and `time_out` (the episode stopped for a reason that is not
+        # the duck's fault) -- and two reward terms read the failure bucket: `failure`
+        # (mdp.terminated_penalty, weight -30) charges exactly once when `terminated` is set, and
+        # `goal_arrival` (NavigationGoalArrival) gates its payout on `~termination_manager.terminated`, so a
+        # success filed as a termination pays *nothing* and then bills 30 for it. With the historical 0.10 m
+        # arrival tolerance that bug was unreachable -- reaching B was a ~1-in-150 event, so the inverted
+        # incentive fired about as often as it could be noticed. Aligning the tolerance to the command's own
+        # stop radius (see `arrive_tolerance`) made arrivals ~46% of episodes, and the first fine-tune from
+        # the resulting policy ran its training return from +0.79 to -12.35 in 240 iterations, with
+        # blocked_fraction 0.18 -> 0.93 and time_out terminations 0.4% -> 88.6%: the duck was being paid not
+        # to finish, and learned it.
+        self.terminations.arrived = DoneTerm(func=reached_finish, time_out=True)
         self.terminations.obstacle_collision = DoneTerm(
             func=prop_collision_after_grace,
             params={"grace_s": float(os.environ.get("CORRIDOR_CRASH_GRACE_S", "0.5"))},

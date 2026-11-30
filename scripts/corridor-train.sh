@@ -50,6 +50,12 @@ if [ -n "${CKPT:-}" ] && [ "${CKPT:-none}" != none ]; then
     echo "  [FAIL] $CKPT is in the house directory with no ledger row, so its training mount is unknown."
     echo "         Choose a ledgered one: make house"
     exit 1
+  elif [ -n "$TRAINED_MOUNT" ]; then
+    # Reached when the ledger answered *and* CORRIDOR_MOUNT already agreed with it. There was no such branch
+    # before, so this case fell into the catch-all below and printed "no ledger row for this checkpoint" --
+    # the message was printed on precisely the runs where the guard had worked, which makes the line useless
+    # as evidence and reads like a warning on a healthy run.
+    echo "  sensor mount: $CORRIDOR_MOUNT (matches the house ledger row for this checkpoint)"
   else
     echo "  sensor mount: ${CORRIDOR_MOUNT:-shipping (task default)} -- no ledger row for this checkpoint"
   fi
