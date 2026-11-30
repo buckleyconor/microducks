@@ -127,12 +127,19 @@ fi
 # once already and each produced a plausible wrong number rather than an error.
 field() { printf '%s\n' "$LINE" | tr ' ' '\n' | grep -a "^$1=" | head -1 | cut -d= -f2- | tr -d 'm%s/'; }
 BEST=$(field best_x); ARR=$(field arrived); CRASH=$(field crashed); EXIT=$(field lane_exit)
-MED=$(field median_finish_or_death)
+MED=$(field median_finish_or_death); EP=$(field episodes)
 if [ -z "$BEST" ] || [ -z "$ARR" ] || [ -z "$CRASH" ]; then
   echo "   could not parse the rollout line; fields missing (best_x=$BEST arrived=$ARR crashed=$CRASH)"
   exit 1
 fi
 echo
+# The sample size goes on the card because an arrival percentage without it invites reading two different
+# kinds of number as one: at 32 envs a single arrival is 0.3% of the sample, and a 0.7% row is two ducks.
+# `arrived` is also the only column whose resolution anyone is likely to quote, so the denominator belongs
+# next to it rather than two files away in the rollout log.
+if [ -n "${EP:-}" ]; then
+  echo "   episodes: $EP closed (one arrival here is $(awk -v n="$EP" 'BEGIN{printf "%.1f", 100/n}')% of the sample)"
+fi
 python3 "$HERE/course-score.py" card --who "$WHO" --block "$BLOCK" \
   --best-x "$BEST" --arrived "${ARR%\%}" --crashed "${CRASH%\%}" \
   --lane-exit "$(printf '%s' "${EXIT:-0}" | tr -d '%')" \

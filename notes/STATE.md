@@ -1195,3 +1195,54 @@ cell, so a rate like 46.9% has error bars rather than vibes — at 32 envs it ca
 newest checkpoint" from `train-warm.sh`'s `ls -t` branch or `corridor-eval.sh auto` without scoring it
 against its neighbours. `house.csv` still points at `20261129T085034Z_model_299.pt`; the freeze decision is
 now a real one to make, with real numbers behind it.
+
+## The clearance law, and the freeze shootout at 128 envs
+Six scored rollouts, one policy per row except where noted, `STOP_RADIUS=0.05` so arrival means the duck
+actually walked to within 10 cm of B, 128 envs × 180 s, seed 7, `CORRIDOR_MOUNT=forward`. `./scripts/
+arrival-curve.py --block '(ladder|shootout).*'` reproduces the table from `results.csv` and recomputes each
+lane's validator margin from the timestamped course copy that was actually scored, so the pairing cannot drift.
+
+**Margin → arrival, same checkpoint (`2026-11-30_10-03-29/model_598`, commanded at the 0.32–0.40 band it was
+trained at), same seed, same 5 m lane, only the prop offsets differing:**
+
+| validator margin | episodes | arrived (±95%) | crashed | arrival median / p95 |
+|---|---|---|---|---|
+| +0.04 m (needle) | 1,322 | 17.1% ±2.0 | 80.0% | 21.6 / 25.4 s |
+| +0.08 m (`participant-demo`) | 1,109 | 46.9% ±2.9 | 51.2% | 22.4 / 25.8 s |
+| +0.19 m | 1,085 | 62.4% ±2.9 | 36.3% | 20.6 / 24.2 s |
+| +0.26 m | 1,043 | **98.7% ±0.7** | 0.2% | 19.4 / 23.0 s |
+
+That is the claim the event card can carry: for this duck, arrival rate is a function of the course's
+tightest clearance, roughly linear from ~17% at 4 cm of margin to ~99% at 26 cm, and the *duck* is the
+constant. It is measured, not modelled, and it is what a participant's course design actually buys them.
+Note what it says about `participant-demo.json` itself: at +0.08 m it sits below the middle of its own
+policy's curve, and the validator's "tight — good course, expect crashes" verdict was the correct read.
+
+**Freeze shootout, all four candidates on `participant-demo.json` at their own trained command band:**
+
+| candidate | episodes | arrived | crashed | arrival median / p95 |
+|---|---|---|---|---|
+| house `20261129T085034Z_model_299.pt` | 673 | **0.0%** | 25.3% | — |
+| soft-slow `08-49-43/model_598` | 896 | 37.4% ±3.2 | 51.1% | 26.1 / 34.8 s |
+| fast-trained `10-03-29/model_598` @0.40 | 1,109 | **46.9%** ±2.9 | 51.2% | **22.4 / 25.8 s** |
+| 0.30-run `11-34-37/model_400` | 1,341 | 12.9% ±1.8 | 86.6% | 24.1 / 27.3 s |
+
+Three things fall out of this table. The shipped house policy does not finish the lane at all — 0 arrivals
+in 673 episodes, and it is the duck every participant score is currently normalised against. The best
+candidate is the fast-trained one, better on both the rate and the time distribution (its p95, 25.8 s, sits
+well inside the 45 s cap; the soft duck's does not, at 34.8 s). And `model_400`, which the 32-env sweep had
+picked as "the peak of the 0.30 run" on the strength of one arrival, is the *second worst* of the four when
+given 1,341 episodes instead of 285 — a single arrival at 32 envs is not a checkpoint signal, it is noise
+with a story attached. Any checkpoint decision made at 32 envs should be treated as a hypothesis until it
+survives 128.
+
+Two harness changes came out of the same pass. `course-score.sh` now prints the sample size on the card
+(`episodes: 1,109 closed (one arrival here is 0.1% of the sample)`) because the arrival column is the one
+anyone quotes and the denominator lived two files away in the rollout log. And `arrival-curve.py` exists so
+margin and arrival are read from the same row of the same file, joined through the scored course copy.
+
+Open before anything is frozen: the fast-trained duck's 46.9% is conditioned on being *commanded* at
+0.32–0.40 m/s, and `freeze-house.sh` records a mount but has nowhere to record a command band. Either score
+it at the default crawl band too (one 8-minute cell, and if it collapses the freeze is a trap for anyone who
+plays it without the knob) or make the band part of the ledger row. `house.csv` still points at
+`20261129T085034Z_model_299.pt` — unchanged, deliberately, until that is settled.
