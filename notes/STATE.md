@@ -1069,3 +1069,36 @@ Still not frozen: nothing new is in `house.csv`, so the grader remains
 `20261129T085034Z_model_299.pt`. The open decision is which of these two ducks the event actually ships —
 the soft/slow one that gets to +1.45 m and never finishes, or the fast one that finishes twice in 285 and
 crashes two thirds of the time.
+
+## The speed sweep, one policy: crashes 39% → 93% across one knob, and zero arrivals at *every* play-time speed
+The `CORRIDOR_DEST_SPEED` cell above left a question the row could not answer, because it changed the policy
+and the speed in the same step. So the speed was swept with the **policy held fixed** — the soft-slow
+checkpoint (`2026-11-30_08-49-43/model_598.pt`) replayed at four command bands, same authored lane, 32 envs
+× 180 s, seed 7, forward mount, `results.csv` blocks `sweep-0.25 / 0.30 / 0.35` plus the earlier
+`dest-speed-040`. Remember the knob's own semantics: it sets `lin_vel_x=(lo, hi)` and
+`forward_min_speed = 0.8·hi`, so `0.30` means commands sampled in 0.24–0.30, not 0–0.30.
+
+| commanded band | mean | arrived | median x | furthest x | median outcome time | crashed | course score |
+|---|---|---|---|---|---|---|---|
+| 0.20–0.25 | 0.225 | 0.0% | **+1.50 m** | +2.36 m | **45.0 s (clock)** | **39.0%** | 16 |
+| 0.15–0.35 (training default) | 0.25 | 0.0% | +1.45 m | +2.36 m | 21.6 s | 55.1% | 20 |
+| 0.24–0.30 | 0.27 | 0.0% | +1.41 m | +2.36 m | 17.9 s | 62.7% | 22 |
+| 0.28–0.35 | 0.315 | 0.0% | +1.18 m | +2.37 m | 14.7 s | 83.3% | 27 |
+| 0.32–0.40 | 0.36 | 0.0% | +1.13 m | +2.38 m | **12.4 s** | **93.5%** | 30 |
+
+Read it as one axis, monotone in both directions. Crashes rise with commanded speed across a **54-point
+range from a single knob** (39.0% → 93.5%) while the furthest point barely moves (+2.36 → +2.38 m) and the
+median declines gently (+1.50 → +1.13 m) — speed does not buy progress, it buys *earlier outcomes*
+(median 45.0 → 12.4 s) and a higher share of them being collisions. The low end fails a different way: at
+0.20–0.25 the median outcome time *is* 45.0 s, i.e. the clock terminates most episodes, and the score of 16
+is the course looking weakest precisely because the duck is never punished into stopping.
+
+And the headline correction to the previous section's reasoning: **arrivals did not appear anywhere on this
+ladder.** 0.0% at four play-time speeds and ~1,140 episodes total. The only measured arrivals in the project
+come from a policy *trained* at 0.32–0.40. So "raise the commanded speed" is not a lever the operator can
+pull at scoring time even in principle: the cone (`lateral_limit = 0.35 × forward`) does need speed to give
+the duck sideways authority, but a policy trained at 0.15–0.35 has never been given the manoeuvre, and
+handing it faster commands produces exactly what the table shows — the same bad decisions, arriving sooner,
+with less time to recover and no new ability to translate around the prop. Speed is a **training condition**,
+not a runbook dial. Next cell: train at 0.24–0.30 and score there, to see whether the arrival survives a
+lower trained speed or whether 0.36 mean is genuinely the floor for completion.
