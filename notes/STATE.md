@@ -1446,3 +1446,51 @@ run is live is not the same measurement.
 
 Caveat kept on purpose: this is two training seeds, not five. 73–78% is what has been observed from the same
 recipe, and a third rehearsal would either tighten the range or find the tail where a block lands lower.
+
+## Grader/preload split, `make participant-block`, and five measured blocks that refuse to be one number
+Grading is now `20261130T202117Z_model_1156.pt` (ledger row 6). Participants warm-start from
+`20261130T184620Z_model_877.pt`, recorded in a new `house/WARM_START` pointer beside `CURRENT`, deliberately one
+block behind the grader so a block still has ~20 points to earn — the roles are printed by `freeze-house.sh`
+now, and `participant-block.sh` refuses if the two files name the same policy. The script pins the whole recipe
+(band 0.40, mix 0.25, the five reward weights, entropy/LR/KL, warm start from the ledger row, mount read from
+the ledger too), refuses when the GPU has any compute process attached, finds this block's checkpoint by "newer
+than the marker I touched before training" rather than "newest file anywhere", and has no code path to the
+freeze. Guards exercised live: it refused a running station with the offending PID and memory, and refused a
+preload path before the pod-side existence check was fixed (a local `[ -s ]` on a pod path is false even when
+the weights are fine).
+
+**The clearance law, re-measured on the duck that will actually grade people (crawl, 128 envs, seed 7):**
+
+| validator margin | old family, arrived | grader `model_1156`, arrived | crashed |
+|---|---|---|---|
+| +0.04 m | 17.1% | **73.9% ±2.8** | 20.9% |
+| +0.08 m | 46.9% | 76.8% ±2.6 | 20.8% |
+| +0.19 m | 62.4% | 81.8% ±2.4 | 14.8% |
+| +0.26 m | 98.7% | 98.2% ±0.8 | 0.4% |
+
+The curve did not move, it compressed: the old family spanned 17%→99% across those four lanes, this one spans
+74%→98%, and the bottom is flat — a +0.04 m needle, which used to yield 17%, now yields 74%. So the participant
+card's headline ("your arrival rate is a function of your course's tightest clearance") is only weakly true for
+this grader, and a three-prop lane can no longer be made to bite. What still discriminates is the crash column:
+20.9% at +0.04 m against 0.4% at +0.26 m, a 50-point span while arrival moves 24. Since the card weights
+"held the duck back" 60/100 and "made it crash" 25/100, course scores will now compress toward the top and stop
+separating designs — either re-weight the card toward crashes and finish time, or grade against a harder regime
+(more props, margins under +0.02 m, longer detours) than the four lanes we have.
+
+**Five blocks at the pinned recipe, and the spread is the finding** (all warm from the preload, scored knobless
+at crawl; each row is a different training seed unless noted):
+
+| gradient in the block | arrived | crashed | episodes |
+|---|---|---|---|
+| 20 iterations (~1.5 min) | 68.0% ±3.3 | 7.0% | 757 |
+| 60 iterations (~4 min) | 58.0% ±3.5 | 17.6% | 795 |
+| 223 iterations (~15 min) | 71.5% ±2.9 | 22.4% | 944 |
+| 280 iterations, seed 43 | 78.2% ±1.8 | 19.4% | 2,009 |
+| 280 iterations, seed 44 | 73.4% ±1.8 | 23.0% | 1,998 |
+
+A 20-iteration block scored 68.0% with *lower* crashes than the preload, which flirted with a lovely story —
+"the block is five minutes" — and then the 60-iteration block came in at 58.0% ±3.5, only 3.4 ±4.4 above where
+it started. So there is no short-cut claim here, only a distribution: one block lands somewhere in 58–78%
+(typically ~70%) from a 54.6% start, with crashes anywhere from 7% to 24%, and the two blocks that scored best
+were the two longest. The script now prints that range instead of the rosy one I had put in it, because the tool
+that briefs a participant must not promise a number the station has not earned twice.

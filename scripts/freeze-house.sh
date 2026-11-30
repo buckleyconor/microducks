@@ -136,7 +136,9 @@ printf '%s,%s,%s,%s,%s,%s\n' "$STAMP" "$DEST" "$ITER" "$MOUNT" "$POOL" "$NOTE" >
 echo "  frozen: $DEST"
 echo "  provenance: iters=$ITERS mount=$MOUNT trained_on_pool=$POOL note=$NOTE"
 echo "  ledger rows: $(wc -l < "$HOUSE_DIR/house.csv")"
-echo "  use it:   CKPT=\$(cat /data/lab/policies/house/CURRENT) ./scripts/corridor-train.sh station-gui 100"
+echo "  grades with: \$(cat /data/lab/policies/house/CURRENT)   (course-score.sh picks this up by default)"
+echo "  NB: participants warm-start from \$(cat /data/lab/policies/house/WARM_START), NOT from CURRENT -"
+echo "        the preload is deliberately one block behind so a block still has a gain to earn."
 REMOTE
 
 # `kubectl cp` addresses a pod, not a deployment -- `cp ... deploy/station:...` fails with

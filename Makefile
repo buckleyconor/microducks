@@ -19,6 +19,7 @@ help:
 	@echo "make image      build IsaacLab@exp/microduck onto isaac-sim:6.2.0 and push to registry"
 	@echo "make station    apply the station pod and wait until Running"
 	@echo "make check      run the P0 exit-criteria probe inside the station"
+	@echo "make participant-block  a participant's block: pinned recipe warm from the preload, then score it"
 	@echo "make shell      interactive bash in the station"
 	@echo "make train      warm-start fine-tune the walker (PROFILE, ITERATIONS)"
 	@echo "make calibrate  run the env-count x iterations timing matrix (P3)"
@@ -53,6 +54,8 @@ shell:
 	$(K) -n $(NS) exec -it deploy/station -- bash
 
 train:
+	@echo "  NOTE: no CKPT means training FROM SCRATCH (~0 arrivals at an event budget). Participants want"
+	@echo "  'make participant-block', which pins the warm start, the command band and the reward shape."
 	$(K) -n $(NS) exec -it deploy/station -- bash /data/lab-scripts/train-warm.sh $(PROFILE) $(ITERATIONS)
 
 calibrate:
@@ -127,6 +130,9 @@ knob-check: ## assert CORRIDOR_* knobs actually reach the pod (a dropped knob lo
 
 house: ## show, freeze, or roll back the house policy every course is graded against
 	@./scripts/freeze-house.sh $(if $(USE),--use $(USE),$(if $(CKPT),$(CKPT),--show)) $(if $(ITERS),--iters $(ITERS)) $(if $(MOUNT),--mount $(MOUNT)) $(if $(NOTE),--note "$(NOTE)")
+
+participant-block: ## a participant's block: fine-tune the preload with the pinned recipe, then score it (ITERS=240 COURSE=path)
+	@COURSE="$(COURSE)" SEED="$(SEED)" ./scripts/participant-block.sh $(if $(ITERS),$(ITERS),240)
 
 course-score: ## score one participant course: legality preview, rollout, and a number to rank on
 	@./scripts/course-score.sh "$(WHO)" $(if $(COURSE),$(COURSE),--seed-derived) $(if $(BLOCK),--block $(BLOCK))
