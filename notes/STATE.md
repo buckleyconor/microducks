@@ -1026,3 +1026,46 @@ Two consequences, both cheap: the number to write into the runbook for the 2,048
 app exists on the device, because a peak that silently includes someone else's session is not a measurement of
 this run at all. Same class of harness lie as `CORRIDOR_DEST_SPEED` not being forwarded and `make tb`
 port-forwarding the station's own 6006: the output is plausible, and it is about the wrong thing.
+
+## The `CORRIDOR_DEST_SPEED` cell: the clock was real, but the lever has to be trained, not commanded
+Same lane, same 32 envs × 180 s, seed 7, forward mount on every row, `results.csv`
+rows 2026-11-29T22:31:35Z → 2026-11-30T10:29:49Z. "Replayed fast" is the *soft* policy with
+`CORRIDOR_DEST_SPEED=0.40` at play time and nothing else changed; "trained fast" is a fresh 300-iteration
+fine-tune with the same soft shape and the same knob set at train time as well.
+
+| policy | commanded speed | arrived | median x | furthest x | median time | crashed | score |
+|---|---|---|---|---|---|---|---|
+| harsh (`fail −10 risk −2`) | 0.15–0.35 | 0.3% (1) | −0.12 m | +2.40 m | 16.8 s | 94.5% | 30 |
+| soft (`fail −30 risk −4`) | 0.15–0.35 | 0.0% (0) | **+1.45 m** | +2.36 m | 21.6 s | **55.1%** | 20 |
+| soft, replayed fast | **0.32–0.40** | 0.0% (0) | +1.13 m | +2.38 m | **12.4 s** | **93.5%** | 30 |
+| soft, trained fast | 0.32–0.40 | **0.7% (2)** | +0.12 m | +2.40 m | 13.4 s | 67.1% | 23 |
+
+`destination speed raised to 0.32-0.40 m/s (was 0.0-0.35)` was read back out of the pod's own log on both
+speed runs, because the last time this knob was "tested" it never reached the process (TOF-MOUNT §What it
+invalidates) and both of those runs were the baseline.
+
+Three things come out of it, and the first one is the reason to run it:
+
+1. **Raising the commanded speed is not a scoring change, it is a policy change.** The soft policy replayed
+   at 0.32–0.40 m/s does exactly what the clock argument predicted to the *timing* (median outcome 21.6 →
+   12.4 s) and then does something the argument did not predict: crashes go 55.1% → **93.5%** and arrivals
+   stay at zero. The walker's tracking and the `approach` term's braking margin were learned for commands
+   sampled in 0.15–0.35; hand the same weights a faster command and it overshoots into the props it was
+   already barely avoiding. Nobody should ship "raise the speed" as a runbook fix.
+2. **Trained at the raised speed, the duck finishes with room to spare.** Two arrivals out of ~285 episodes
+   (0.7%), and the arrival took **28.1 s against the 45 s cap** — the first time in this project that a
+   completion has had 17 s of slack rather than 4.9 s. So the runbook's trigger fired correctly: the clock
+   *was* clipping, and speed is the right lever *when the policy is trained under it*.
+3. **The trade is real and it is in the median.** Fast-trained moves the median outcome from +1.45 m down to
+   +0.12 m and crashes from 55.1% to 67.1%: more ducks finish, many more ducks die earlier, and the
+   distribution is bimodal rather than better. And at 32 envs × 180 s an arrival rate of 0.7% is still two
+   events — `arrived` remains a metric that cannot see what it is measuring, exactly as the A/B study said.
+   `furthest x` and the median time are what a leaderboard should carry.
+
+VRAM, third confirmation: this cell also printed **peak 31.0 GiB** at 2,048 envs with `course_mix=0.25`
+(`2026-11-30_10-03-29`, 3.87 s/iter, rc=0). The 61.9 GiB figure stays dead.
+
+Still not frozen: nothing new is in `house.csv`, so the grader remains
+`20261129T085034Z_model_299.pt`. The open decision is which of these two ducks the event actually ships —
+the soft/slow one that gets to +1.45 m and never finishes, or the fast one that finishes twice in 285 and
+crashes two thirds of the time.
