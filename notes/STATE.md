@@ -1369,3 +1369,22 @@ noisy rollouts. `read-tb.py` exists to answer "did it improve?" with numbers ins
 on this run those numbers are the wrong numbers: for this task the answer is the scorecard, not the RL return.
 Training-time `Episode_Termination/arrived` did climb to 49%, which is the one curve that tracked the truth —
 and it is only visible because arriving stopped being a failure.
+
+## Rolling the grader back
+Freezes were already append-only -- `freeze-house.sh` copies the checkpoint out of its run directory under a
+timestamp prefix, never deletes anything, and writes a single-line `CURRENT` pointer -- but there was no way
+back except hand-editing a file inside the pod, which is not something to work out mid-event. Added
+`freeze-house.sh --use <timestamp|path>` (and `make house USE=<timestamp>`), which resolves the target in the
+ledger, refuses a target that is missing, empty, or has no ledger row (its mount would be unknown), no-ops when
+it is already current, re-points `CURRENT`, and appends a row reading `RE-POINTED as the grader (was ...)`.
+The append is the load-bearing part: `corridor-train.sh` finds a checkpoint's ToF mount with
+`grep -F <path> house.csv | tail -1 | cut -d, -f4`, so a rollback row has to carry the original mount in
+column 4 or the next fine-tune quietly loses its sensor guard. Iters/mount/pool are copied from the original
+row, not derived from the frozen filename -- `20261130T145830Z_model_598.pt` with `tr -dc 0-9` yields
+20261130145830598 iterations, which is how the first draft read it until the drill caught it.
+
+Everything downstream reads `CURRENT` (`house-current.sh`, `course-score.sh`, `gui-play.sh`, `make watch`, and
+the mount guard), so one re-point moves the whole station. What rollback cannot undo: the scores taken while
+the other duck was current. Those rows are still on `results.csv` naming the checkpoint they were measured
+with, so they can be told apart and voided, but a card scored against one policy is not comparable to a card
+scored against another -- which is the reason the freeze is a script and not a symlink.

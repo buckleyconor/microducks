@@ -125,8 +125,8 @@ task-sync: ## assert the pod's tasks/ matches this repo (a stale mount trains ye
 knob-check: ## assert CORRIDOR_* knobs actually reach the pod (a dropped knob looks like a working run)
 	@./scripts/knob-forward-check.sh
 
-house: ## show (or freeze) the house policy every course is graded against
-	@./scripts/freeze-house.sh $(if $(CKPT),$(CKPT),--show) $(if $(ITERS),--iters $(ITERS)) $(if $(MOUNT),--mount $(MOUNT)) $(if $(NOTE),--note "$(NOTE)")
+house: ## show, freeze, or roll back the house policy every course is graded against
+	@./scripts/freeze-house.sh $(if $(USE),--use $(USE),$(if $(CKPT),$(CKPT),--show)) $(if $(ITERS),--iters $(ITERS)) $(if $(MOUNT),--mount $(MOUNT)) $(if $(NOTE),--note "$(NOTE)")
 
 course-score: ## score one participant course: legality preview, rollout, and a number to rank on
 	@./scripts/course-score.sh "$(WHO)" $(if $(COURSE),$(COURSE),--seed-derived) $(if $(BLOCK),--block $(BLOCK))

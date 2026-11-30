@@ -28,9 +28,11 @@ ITERS="?"
 MOUNT="shipping"
 POOL="yes"
 NOTE=""
+USE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --show) SHOW=1; shift ;;
+    --use) USE="$2"; shift 2 ;;
     --iters) ITERS="$2"; shift 2 ;;
     --mount) MOUNT="$2"; shift 2 ;;
     --fixed-course) POOL="no"; shift ;;
@@ -38,6 +40,52 @@ while [ $# -gt 0 ]; do
     *) CKPT="$1"; shift ;;
   esac
 done
+
+# Rollback: point the station's instrument back at an earlier frozen policy.
+#
+# Freezes are append-only -- the checkpoint is copied out of its run directory into the house directory with a
+# timestamp prefix, and nothing in this script ever deletes one -- so "undo the freeze" is not a restore, it is
+# re-pointing CURRENT and recording that it happened. Recording matters: `corridor-train.sh` looks up a
+# checkpoint's ToF mount with `grep -F <path> house.csv | tail -1`, so the rollback row must carry the original
+# mount in column 4 or the next fine-tune silently loses its sensor guard.
+if [ -n "$USE" ]; then
+  REMOTE_USE=/tmp/repoint-house-remote.sh
+  cat > "$REMOTE_USE" <<'REMOTE_USE'
+set -e
+USE="$1"; NOTE_EXTRA="$2"
+HOUSE_DIR=/data/lab/policies/house
+LEDGER=$HOUSE_DIR/house.csv
+case "$USE" in
+  /*) DEST="$USE" ;;
+  *) DEST=$(grep -F "$USE," "$LEDGER" 2>/dev/null | tail -1 | cut -d, -f2) ;;
+esac
+[ -n "$DEST" ] || { echo "  nothing frozen matches '$USE'; ledger rows:"; cut -d, -f1,2 "$LEDGER" | sed 's/^/    /'; exit 1; }
+test -s "$DEST" || { echo "  frozen file is missing or empty: $DEST"; exit 1; }
+ROW=$(grep -F "$DEST," "$LEDGER" | tail -1)
+[ -n "$ROW" ] || { echo "  $DEST has no ledger row, so its provenance (mount especially) is unknown."; exit 1; }
+PREV=$(cat "$HOUSE_DIR/CURRENT" 2>/dev/null | tr -d '\r')
+if [ "$PREV" = "$DEST" ]; then echo "  already current: $DEST"; exit 0; fi
+# Take the provenance columns from the original row rather than from the filename: DEST is the *frozen* name
+# (20261130T145830Z_model_598.pt), and `tr -dc 0-9` over that yields 20261130145830598 as an iteration count.
+ITER=$(echo "$ROW" | cut -d, -f3)
+MOUNT=$(echo "$ROW" | cut -d, -f4)
+POOLV=$(echo "$ROW" | cut -d, -f5)
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+echo "$DEST" > "$HOUSE_DIR/CURRENT"
+printf '%s,%s,%s,%s,%s,%s\n' "$STAMP" "$DEST" "$ITER" "$MOUNT" "$POOLV" \
+  "RE-POINTED as the grader (was ${PREV:-none}); original row: $ROW; $NOTE_EXTRA" >> "$LEDGER"
+echo "  current policy: $DEST"
+echo "  mount: $MOUNT (carried from the original row)"
+echo "  ledger rows: $(wc -l < "$LEDGER")"
+echo "  NB: scores taken while the other policy was current were measured against a different duck;"
+echo "      results.csv names the checkpoint per row, so they can be told apart but not compared."
+REMOTE_USE
+  POD=$($K get pods -l app=microduck-station -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+  [ -n "$POD" ] || { echo "  no station pod found (label app=microduck-station)"; exit 1; }
+  $K cp "$REMOTE_USE" "$POD:/tmp/repoint-house-remote.sh" 2>&1 | grep -v Defaulted
+  $K exec "$POD" -- bash /tmp/repoint-house-remote.sh "$USE" "$NOTE" 2>&1 | grep -v Defaulted
+  exit $?
+fi
 
 if [ "$SHOW" = 1 ]; then
   $K exec deploy/station -- bash -lc "
@@ -47,7 +95,9 @@ if [ "$SHOW" = 1 ]; then
   exit 0
 fi
 
-[ -n "$CKPT" ] || { echo "usage: $0 <checkpoint in the pod> [--iters N] [--mount shipping|forward] [--fixed-course] [--note '...'] | $0 --show"; exit 2; }
+[ -n "$CKPT" ] || { echo "usage: $0 <checkpoint in the pod> [--iters N] [--mount shipping|forward] [--fixed-course] [--note '...']
+       $0 --use <timestamp|path> [--note '...']   # roll the grader back to an earlier freeze
+       $0 --show"; exit 2; }
 
 if [ "$POOL" = "no" ]; then
   echo "  refusing to freeze a fixed-course policy: it memorised one lane, and every course would be graded"
