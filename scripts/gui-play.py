@@ -28,6 +28,7 @@ Kit's event loop, so the window responds to input -- unlike a bare
 """
 
 import argparse
+import os
 import sys
 import time
 
@@ -171,6 +172,105 @@ def overhead_camera(num_envs: int):
 
 overhead_camera(args.num_envs)
 
+# `CAM_SWEEP=1`: a scripted camera move, for video. Three shots on a loop -- follow the duck down the lane,
+# pull back, then truck sideways across the tile grid so the other envs are on screen -- then back to the
+# follow pose and round again. Phases are scheduled in wall-clock seconds, not steps, because a recording is
+# measured in seconds and the step rate depends on how many envs are live.
+#
+# It goes through the same `ViewportCameraState` the overhead shot uses: the viewport owns camera state and
+# pushes it to USD, so anything written to the camera prim directly is overwritten next frame.
+SWEEP = os.environ.get("CAM_SWEEP", "0") == "1"
+SWEEP_CYCLE = float(os.environ.get("CAM_CYCLE_S", "42"))
+# `CAM_SWEEP_CYCLES=N`: run the shot N times, then hand the camera back. Recording the scripted move once and
+# then panning by hand for B-roll is the normal way this gets used, and holding the mouse still while a script
+# writes the viewport camera every other step is a fight nobody wins -- so give the operator the camera back
+# rather than making them restart the viewer (40 s of Kit boot) to get it.
+SWEEP_CYCLES = int(os.environ.get("CAM_SWEEP_CYCLES", "0"))   # 0 = loop forever
+_sw = {}
+
+
+def sweep_setup():
+    """Cache the viewport handle and the tile-grid layout, and say what the shot will cover."""
+    if not SWEEP:
+        return False
+    try:
+        from omni.kit.viewport.utility import get_active_viewport  # noqa: E402
+        from omni.kit.viewport.utility.camera_state import ViewportCameraState  # noqa: E402
+
+        vp = get_active_viewport()
+        o = unwrapped.scene.env_origins
+        lo = [float(v) for v in o.min(dim=0).values]
+        hi = [float(v) for v in o.max(dim=0).values]
+        span = [hi[i] - lo[i] for i in range(3)]
+        axis = 1 if span[1] >= span[0] else 0          # which way the tiles run
+        _sw.update(state=ViewportCameraState(viewport=vp), lo=lo, hi=hi, axis=axis, phase=-1,
+                   gz=(lo[2] + hi[2]) / 2.0)
+        print(f"[gui-play] CAMERA sweep on: {o.shape[0]} tiles, span={tuple(round(v,1) for v in span)} "
+              f"along {'y' if axis else 'x'}, cycle={SWEEP_CYCLE:.0f}s "
+              f"(follow -> pull back -> truck across the grid)", flush=True)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[gui-play] SWEEP unavailable ({type(exc).__name__}: {exc}) -- staying on the overhead shot",
+              flush=True)
+        return False
+
+
+def sweep_to(elapsed):
+    """Pose the camera for `elapsed` seconds into the cycle. Cheap: two viewport writes every few steps."""
+    from pxr import Gf  # noqa: E402
+
+    st = _sw["state"]
+    axis, lo, hi = _sw["axis"], _sw["lo"], _sw["hi"]
+    try:
+        robot = unwrapped.scene["robot"]
+        pos = robot.data.root_pos_w
+        pos = getattr(pos, "torch", pos)      # ProxyArray warns when used as a tensor; .torch is explicit
+        d = [float(v) for v in pos[0]]
+        if any(v != v for v in d):                     # NaN between resets: hold the last pose
+            return
+    except Exception:  # noqa: BLE001
+        return
+    if SWEEP_CYCLES and elapsed // SWEEP_CYCLE >= SWEEP_CYCLES:
+        raise StopIteration          # caught by the caller, which reports the hand-back once
+    u = (elapsed % SWEEP_CYCLE) / SWEEP_CYCLE
+    fwd = 0.9                                          # look a little ahead of the duck
+    follow_eye = [d[0] - 1.1, d[1] - 1.0, d[2] + 0.62]
+    follow_tgt = [d[0] + fwd, d[1], d[2] + 0.10]
+    wide = 2.2 + 0.42 * max(hi[0] - lo[0], hi[1] - lo[1])
+    overview_eye = [d[0], lo[1] - wide if axis == 1 else lo[0] - wide, 1.05 * wide]
+    centre = [d[0], (lo[1] + hi[1]) / 2.0 if axis == 1 else d[1], 0.0]
+
+    def lerp(a, b, f):
+        f = f * f * (3.0 - 2.0 * f)                    # smoothstep, so the shot has no hard start
+        return [a[i] + (b[i] - a[i]) * f for i in range(3)]
+
+    if u < 0.34:
+        eye, tgt, name = follow_eye, follow_tgt, "follow the duck"
+    elif u < 0.46:
+        f = (u - 0.34) / 0.12
+        eye, tgt, name = lerp(follow_eye, overview_eye, f), lerp(follow_tgt, centre, f), "pull back"
+    elif u < 0.92:
+        f = (u - 0.46) / 0.46
+        eye = list(overview_eye)
+        tgt = list(centre)
+        travel = (hi[axis] - lo[axis]) * f + lo[axis]
+        eye[axis] = travel
+        tgt[axis] = travel
+        name = "truck across the other envs"
+    else:
+        f = (u - 0.92) / 0.08
+        eye, tgt, name = lerp(overview_eye, follow_eye, f), lerp(centre, follow_tgt, f), "back to the duck"
+
+    if name != _sw.get("phase_name"):
+        _sw["phase_name"] = name
+        print(f"[gui-play] SHOT {name} (t={elapsed % SWEEP_CYCLE:4.1f}s of {SWEEP_CYCLE:.0f}s cycle)",
+              flush=True)
+    st.set_position_world(Gf.Vec3d(*[round(v, 3) for v in eye]), rotate=False)
+    st.set_target_world(Gf.Vec3d(*[round(v, 3) for v in tgt]), rotate=True)
+
+
+sweep_on = sweep_setup()
+
 policy = runner.get_inference_policy(device=unwrapped.device)
 obs, _ = env.reset()
 print("[gui-play] ROLLOUT_START", flush=True)
@@ -210,6 +310,7 @@ except Exception:  # noqa: BLE001
     kit_app = None
 
 deadline = time.time() + args.seconds
+rollout_t0 = time.time()
 steps = 0
 while time.time() < deadline and (kit_app is None or kit_app.is_running()):
     with torch.no_grad():
@@ -218,6 +319,16 @@ while time.time() < deadline and (kit_app is None or kit_app.is_running()):
     steps += 1
     if kit_app is not None and steps % 2 == 0:
         kit_app.update()      # pumps window events; without it the close button is dead
+    if sweep_on and steps % 2 == 0:
+        try:
+            sweep_to(time.time() - rollout_t0)
+        except StopIteration:
+            print("[gui-play] SHOT done -- camera released; drag with the mouse to pan/orbit freely", flush=True)
+            sweep_on = False
+        except Exception as exc:  # noqa: BLE001 -- a bad camera must never take the rollout with it
+            print(f"[gui-play] SWEEP stopped ({type(exc).__name__}: {exc}) -- holding the current view",
+                  flush=True)
+            sweep_on = False
     if steps % 200 == 0:
         x_now = duck_x()
         where = (f"mean_x={x_now:.2f}" if x_now is not None

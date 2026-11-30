@@ -10,6 +10,10 @@
 #   ./scripts/gui-play.sh                                  # newest checkpoint, 2 envs, 4 min
 #   CKPT=/data/lab/runs/model_2347.pt NUM_ENVS=1 ./scripts/gui-play.sh
 #   COURSE=/data/lab/courses/my_course.json ./scripts/gui-play.sh    # a course from the GUI editor
+#   CAM_SWEEP=1 NUM_ENVS=32 ./scripts/gui-play.sh               # scripted follow/pull-back/truck shot for video
+#
+# The camera knobs must be forwarded into the pod here, or the viewer runs with the env's defaults and the
+# scripted shot silently never happens (the sweep prints SHOT lines, so the log says which one you got).
 #
 set -uo pipefail
 
@@ -61,6 +65,7 @@ ARGS="--task $TASK --checkpoint $CKPT --num_envs $NUM_ENVS --seconds $RUNSECONDS
 $K exec deploy/station -- bash -lc "
   cd /workspace/isaaclab &&
   PYTHONPATH=/data/lab-tasks CORRIDOR_FIXED=$FIXED CORRIDOR_SEED=$SEED CORRIDOR_MOUNT=$MOUNT \
+  CAM_SWEEP="${CAM_SWEEP:-0}" CAM_CYCLE_S="${CAM_CYCLE_S:-42}" CAM_SWEEP_CYCLES="${CAM_SWEEP_CYCLES:-0}" \
   ${COURSE:+CORRIDOR_COURSE_FILE=$COURSE} \
   timeout $((RUNSECONDS + 300)) uv run --project /workspace/isaaclab --no-sync \
     isaaclab -p /tmp/gui-play.py $ARGS

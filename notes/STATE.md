@@ -1494,3 +1494,17 @@ it started. So there is no short-cut claim here, only a distribution: one block 
 (typically ~70%) from a 54.6% start, with crashes anywhere from 7% to 24%, and the two blocks that scored best
 were the two longest. The script now prints that range instead of the rosy one I had put in it, because the tool
 that briefs a participant must not promise a number the station has not earned twice.
+
+## A scripted camera shot in the viewer, for video (`CAM_SWEEP`)
+`gui-play.py` only ever framed `env_0`, because `frame_viewport_prims` fits everything it is handed and the
+tile origins are 14 m apart -- asking it to frame 32 envs put the camera 28.8 m in the air. For a recording you
+want both: the duck up close *and* the other 32 lanes running behind it. `CAM_SWEEP=1` adds a shot that loops
+on `CAM_CYCLE_S` (default 42 s): follow env_0's duck down the lane, pull back to a wide view, truck along the
+axis the tile grid actually runs on (read from `env_origins`, printed at start-up), then ease back to the duck.
+`CAM_SWEEP_CYCLES=N` runs it N times and then **releases the camera** -- while a sweep is live it writes
+viewport camera state every other step, so dragging the mouse is a fight nobody wins, and handing the camera
+back is cheaper than restarting the viewer to pan by hand. Both knobs go through `ViewportCameraState` like the
+overhead shot does (the viewport owns camera state and pushes it to USD; a raw camera-prim write is overwritten
+next frame), and the log prints each shot as it starts, so a take that silently didn't happen is visible.
+Measured live at 32 envs with the frozen grader: 42 s cycle, 32 tiles, span 70 m x 70 m, two cycles then
+`SHOT done -- camera released`.
