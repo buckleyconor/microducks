@@ -1420,3 +1420,29 @@ kind of stale card this project keeps finding. The four-lane ladder at crawl, 12
 is ~32 minutes and should be run before the law goes on any card — if the slope really has flattened, the
 design lesson changes from "leave clearance" to "the duck will find the gap anyway", and what participants
 should be judged on becomes the needle end of the range, where it still bites.
+
+## Rehearsal of the participant block: one block from the preloaded duck = 73-78% arrivals, and the last 20% of the iterations are worth ~2 points
+Block 3 repeats block 2 exactly — warm start from the preloaded `20261130T184620Z_model_877`, mount `forward`,
+`CORRIDOR_DEST_SPEED=0.40`, guided reward, `course_mix=0.25` — with a different training seed (44 instead of
+43), scored knobless at crawl. `rc=0` in 1,146 s for 280 iterations.
+
+| cell | episodes | arrived | crashed |
+|---|---|---|---|
+| grader `model_877` (where a participant starts) | 1,414 | 54.6% ±2.6 | 10.7% |
+| block 2, seed 43, 280 it | 2,009 | 78.2% ±1.8 | 19.4% |
+| block 3, seed 44, 280 it | 1,998 | **73.4% ±1.8** | 23.0% |
+| block 3, seed 44, stopped at 223 it | 944 | 71.5% ±2.9 | 22.4% |
+
+Two numbers the agenda needed. **Block-to-block spread is 4.8 ±2.5 points** (78.2 vs 73.4 at identical
+settings, differing only in training seed), so the honest promise is 73–78% arrivals from a 54.6% start, not a
+single number — pooled over both blocks and both scoring seeds, 75.8% ±1.3. Crash rate comes along for the
+ride at 19–24% against the grader's 10.7%, which is about one duck in five hitting something on screen; worth
+knowing before it plays in front of an audience, and it is the trade the reward now offers (finishing is worth
+100, crashing 30). **The tail of the run is nearly free to drop**: the 223-iteration checkpoint sits 1.9 ±4.0
+points below its own 280-iteration final, so the last 57 iterations buy nothing measurable, and a 240-iteration
+block (~16.4 min of gradient + ~35 s boot) fits an agenda slot that 280 iterations (~19.2 min) does not.
+Scoring stays outside the training window — the 128-env card takes 6–8 minutes and a rollout measured while a
+run is live is not the same measurement.
+
+Caveat kept on purpose: this is two training seeds, not five. 73–78% is what has been observed from the same
+recipe, and a third rehearsal would either tighten the range or find the tail where a block lands lower.
