@@ -145,12 +145,16 @@ field. That answer was wrong, and the instrument was the reason.
 The probe that settles it is `CORRIDOR_TOF_DEAD=1` in `corridor_env.py` (refused above 64 envs, so it can
 never halve a training run the way forensics does; `CORRIDOR_TOF_DEAD_EVERY`, `_PRINT` and `_MAX` tune it).
 It keeps the sensor's **ideal pre-corruption capture** beside the frame the policy is handed, banded by true
-prop distance, and separates *no ray hit anything* from *the ray hit something beyond `max_distance`* — the
-`output` buffer clips both to 0.0, so reading `output` alone cannot tell a blind frame from a distant one.
+prop distance. First version of the probe also tried to separate *no ray hit anything* from *the ray hit
+something beyond `max_distance`*; it could not, because this camera's data class exposes no `ray_hits_*`
+buffers at all (attrs are `allocate / create_buffers / image_mesh_ids / image_shape / info /
+intrinsic_matrices / output / pos_w / quat_w_*`) and `depth_clipping_behavior="zero"` folds both cases into
+0.0. That column printed `beyond_range_only=0%` as a tautology and has been renamed `empty_frame`, which is
+what it always measured. Read the table below with that correction.
 Harsh shaped policy (`2026-11-29_21-59-13/model_598.pt`), participant lane, 6 envs, 150 s, 23 windows ×
 ~1,200 sampled steps:
 
-| body–prop gap | eye–prop gap | median ideal | median delivered | no_hit | **discarded** | beyond range | **nearest prop outside the ±26.6° cone** | floor share of valid |
+| body–prop gap | eye–prop gap | median ideal | median delivered | empty frame | **discarded** | ~~beyond range~~ (vacuous) | **nearest prop outside the ±26.6° cone** | floor share of valid |
 |---|---|---|---|---|---|---|---|---|
 | <0.12 m | +0.06 | 0.16–0.53 | ≈ ideal | 0–2% | **2–12%** | **0%** | **31–45%** | 0% |
 | 0.12–0.30 | +0.18 | 0.35 | 0.35 | 0–2% | **0%** | 0% | 22–36% | 0–1% |
@@ -163,7 +167,7 @@ What that says:
   `beyond_range_only` is 0% everywhere; delivered tracks ideal to about a centimetre at every distance. The
   0.12 m `minimum_distance` dead zone is real but it is roughly the duck's own body length, and it is not
   what empties frames during an approach.
-* **What empties frames is time and angle, not distance.** `no_hit` runs 5–19% at mid range on a 15 Hz sensor
+* **What empties frames is time and angle, not distance.** `empty_frame` runs 5–19% at mid range on a 15 Hz sensor
   driving a 50 Hz loop with 0–1 frames of latency and 2% packet loss, whose per-env frame history is cleared
   on reset — and the same mechanism makes 21 of 55 *spawn* frames empty (`at_spawn_sensor:
   returns_missing=21` alongside `rays_beyond_0.6m=634/635`, which only coexist if some envs have no delivered
@@ -184,6 +188,38 @@ What that says:
 Reproduce: `COURSE=/data/lab/courses/participant-demo.json CORRIDOR_MOUNT=forward CORRIDOR_FORENSICS=1
 CORRIDOR_TOF_DEAD=1 CORRIDOR_TOF_DEAD_EVERY=2 CORRIDOR_TOF_DEAD_PRINT=1200
 ./scripts/corridor-eval.sh <ckpt> 6 150`.
+
+## The adjudication at the crash step (same day): the sensor does see it, and the 12 cm rule discards it
+
+`crash_instrument` now samples, on the same step as the crash flag, the pre-corruption nearest return, the
+delivered nearest return, and `sample_age`. Soft-dial policy (`2026-11-30_08-49-43/model_598.pt`), same lane,
+6 envs, 120 s, 19 crashes:
+
+```
+crash_tof: median_nearest=0.14m blind=9 (47%) no_return=8
+crash_instrument: median_ideal=0.06m ideal_missing=0 median_frame_age=60ms stale_over_67ms=7 (37%)
+```
+
+So the pre-corruption capture reports the prop at **0.06 m** — inside `minimum_distance = 0.12 m`, which is
+exactly why the delivered nearest is 0.14 m or nothing. The vanishing return is not noise, not the
+grazing-floor sigmoid, and not a missing target list: **the near rule converts "12 cm away" into "no
+information" instead of "very close", and it fires in the last 12 cm of every head-on crash.** At the
+measured 0.13–0.14 m/s those 12 cm are ~0.9 s of travel, and the frame carrying them is gone. Compounding
+it, the delivered frame is 60 ms old by construction (15 Hz acquisition plus the modelled 0–1 frames of
+transport delay), so 37% of crash reads are older than one full acquisition interval.
+
+`blind=` therefore is not a lie after all, but it was the wrong *question*: it asks "did the frame describe
+the thing it hit", and the answer is no by design at 12 cm. The question that matters for the policy is the
+band table above, and there the answer is that the approach is informed — 0.35 m delivered at 0.12–0.30 m
+true gap, ~0% discarded. The duck is not blind on the way in; it stops being told at the last step, and what
+it does before that step is a policy question, not a sensor question.
+
+Two structural facts that came out of the same reading, both worth knowing before blaming the model:
+`commands.base_velocity.ranges.lin_vel_y = (0.0, 0.0)` — the navigation policy cannot sidestep at all, only
+forward speed and ±0.75 rad/s yaw, so a 0.32 m lateral shift has to be flown as an arc started early — and
+the soft-dial policy's crashes have moved to median **|y| = 0.36 m** with median gap −0.12 m (it now grinds
+into props from the side near the wall, where there are no rays), versus 0.12 m head-on for the harsh one.
+The failure changed shape when the dials changed; it did not disappear.
 
 ## What the avoidance reward is actually computed from
 

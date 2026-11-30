@@ -757,6 +757,12 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             "crash_y": [],
             "crash_tof_nearest": [],
             "crash_tof_rays": [],
+            # Same instant, three questions, because `blind=` and dense band sampling disagreed (68% versus
+            # 0-3%): what is physically in front of the eye (unclipped ray distance), what the policy was
+            # handed (delivered frame), and how stale that frame was. A sensor acquired at 15 Hz read at the
+            # 50 Hz control rate can legitimately have nothing to say.
+            "crash_tof_ideal": [],
+            "crash_tof_age": [],
             "finish_t": [],
             "exit_y_n": 0,
             "exit_x_n": 0,
@@ -924,21 +930,11 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             tof = env.scene["head_tof"]
             delivered = tof.observation
             raw = tof.data.output["distance_to_image_plane"].torch.reshape(delivered.shape)
-            # `output` is already clipped: a ray that hit nothing and a ray that hit something beyond
-            # `max_distance` both read 0.0, so "the frame is empty" means two opposite things. The
-            # unclipped ray distance is the only thing that separates them; ask for it, and fall back to
-            # the clipped view while saying so once rather than quietly reporting fewer hits than there were.
-            try:
-                true_d = tof.data.ray_hits_distance.torch.reshape(delivered.shape)
-                hits = torch.isfinite(true_d) & (true_d > 0.0)
-                beyond = hits & (true_d > tof.cfg.max_distance)
-            except Exception as exc:  # noqa: BLE001
-                if not st.get("tof_dead_dist_warned"):
-                    print(f"[corridor] tof_near_field: unclipped ray distance unavailable ({exc}); "
-                          f"'no_hit' below also counts hits beyond max_distance", flush=True)
-                    st["tof_dead_dist_warned"] = True
-                hits = raw > 0.0
-                beyond = torch.zeros_like(hits)
+            # What is reported before corruption, same optical-axis convention as `delivered` so the two
+            # medians are comparable. There is no unclipped ray distance on this data class (no `ray_hits_*`
+            # buffers), so "hit nothing" and "hit past max_distance" both read 0.0 and the honest column name
+            # below is `empty_frame`.
+            hits = raw > 0.0
             ok = (
                 torch.isfinite(delivered)
                 & (delivered >= tof.cfg.randomization.minimum_distance)
@@ -985,7 +981,6 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             near_ok = torch.where(ok, delivered, torch.full_like(delivered, float("inf"))).flatten(1).amin(dim=1)
             any_hit = hits.flatten(1).any(dim=1)
             any_ok = ok.flatten(1).any(dim=1)
-            any_far = beyond.flatten(1).any(dim=1)
             n_valid = ok.flatten(1).sum(dim=1).to(delivered.dtype)
             floor_share = torch.where(
                 ok, floor_hit.to(delivered.dtype), torch.zeros_like(delivered)
@@ -993,7 +988,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             if "tof_dead" not in st:
                 st["tof_dead"] = {
                     f"{lo:.2f}": {
-                        "n": 0, "no_hit": 0, "discarded": 0, "far": 0, "out_cone": 0,
+                        "n": 0, "no_hit": 0, "discarded": 0, "out_cone": 0,
                         "ideal": [], "valid": [], "floor": [], "eye": [],
                     }
                     for lo, _ in TOF_DEAD_BANDS
@@ -1008,8 +1003,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
                     b = st["tof_dead"][f"{lo:.2f}"]
                     b["n"] += int(m.sum())
                     b["no_hit"] += int((m & ~any_hit).sum())
-                    b["discarded"] += int((m & any_hit & ~any_ok & ~any_far).sum())
-                    b["far"] += int((m & ~any_ok & any_far).sum())
+                    b["discarded"] += int((m & any_hit & ~any_ok).sum())
                     b["out_cone"] += int((m & out_of_cone).sum())
                     b["ideal"] += near_raw[m].tolist()
                     b["valid"] += near_ok[m].tolist()
@@ -1043,6 +1037,27 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
                 near = torch.where(ok, rng, torch.full_like(rng, float("inf"))).flatten(1).min(dim=1).values
                 st["crash_tof_nearest"] += near[rows].tolist()
                 st["crash_tof_rays"] += ok.flatten(1).sum(dim=1)[rows].tolist()
+                try:
+                    # Pre-corruption capture, same convention as `near` (optical-axis depth). The camera's data
+                    # class carries no `ray_hits_*` buffers at all — its attrs are allocate/create_buffers/
+                    # image_mesh_ids/image_shape/info/intrinsic_matrices/output/pos_w/quat_w_* — so this is as
+                    # close to "what is physically in front of the eye" as this sensor will tell anyone, and
+                    # `ideal_missing` below means "reported nothing", not "no ray hit anything": a hit past
+                    # max_distance is clipped to the same 0.0.
+                    pre = tof.data.output["distance_to_image_plane"].torch.reshape(rng.shape)
+                    ideal = (
+                        torch.where(pre > 0.0, pre, torch.full_like(pre, float("inf")))
+                        .flatten(1)
+                        .amin(dim=1)
+                    )
+                    aget = getattr(tof.sample_age, "torch", tof.sample_age)
+                    st["crash_tof_ideal"] += ideal[rows].tolist()
+                    st["crash_tof_age"] += aget.reshape(len(near))[rows].tolist()
+                except Exception as exc2:  # noqa: BLE001
+                    if not st.get("crash_tof_ideal_warned"):
+                        print(f"[corridor] crash-step ideal/age unavailable: {type(exc2).__name__}: {exc2}",
+                              flush=True)
+                        st["crash_tof_ideal_warned"] = True
             except Exception as exc:  # noqa: BLE001
                 if not st.get("tof_warned"):
                     print(f"[corridor] head_tof forensics unavailable: {exc}")
@@ -1252,6 +1267,20 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
                     f"  crash_tof: median_nearest={med:.2f}m blind={blind} ({100.0 * blind / len(gaps):.0f}%)"
                     f" no_return={no_return}"
                 )
+                if st["crash_tof_ideal"] and len(st["crash_tof_ideal"]) == len(st["crash_tof_nearest"]):
+                    # The adjudication. `ideal` near while `delivered` is empty => the corruption/delivery path
+                    # had no frame at that instant, which is a harness-and-sensor-timing artifact rather than a
+                    # statement about the prop. `ideal` far too => the prop genuinely was not in front of the
+                    # eye (outside the cone, or the duck is abreast of it).
+                    ideal_s = sorted(x for x in st["crash_tof_ideal"] if x < float("inf"))
+                    ages = sorted(st["crash_tof_age"])
+                    stale = sum(1 for a in ages if a > 1.0 / 15.0)
+                    line += (
+                        f"  crash_instrument: median_ideal={ideal_s[len(ideal_s) // 2] if ideal_s else float('nan'):.2f}m"
+                        f" ideal_missing={sum(1 for x in st['crash_tof_ideal'] if x == float('inf'))}"
+                        f" median_frame_age={ages[len(ages) // 2] * 1000:.0f}ms"
+                        f" stale_over_67ms={stale} ({100.0 * stale / len(ages):.0f}%)"
+                    )
         if st["arrival_times"]:
             # The episode-length decision is made from these two numbers and nothing else: if p95
             # arrival is near episode_length_s, the clock is clipping finished runs and the arrival
@@ -1278,8 +1307,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
             rows.append(
                 f"  [{lo:.2f},{hi:.2f})m n={b['n']} eye_gap={_med(b['eye']):+.2f}m "
                 f"median_ideal={_med(b['ideal']):.2f}m median_delivered={_med(b['valid']):.2f}m "
-                f"no_hit={100.0 * b['no_hit'] / b['n']:.0f}% discarded={100.0 * b['discarded'] / b['n']:.0f}% "
-                f"beyond_range_only={100.0 * b['far'] / b['n']:.0f}% "
+                f"empty_frame={100.0 * b['no_hit'] / b['n']:.0f}% discarded={100.0 * b['discarded'] / b['n']:.0f}% "
                 f"prop_outside_cone={100.0 * b['out_cone'] / b['n']:.0f}% "
                 f"floor_share_of_valid={100.0 * sum(b['floor']) / len(b['floor']):.0f}%"
             )
@@ -1290,7 +1318,7 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         )
         st["tof_dead"] = {
             f"{lo:.2f}": {
-                "n": 0, "no_hit": 0, "discarded": 0, "far": 0, "out_cone": 0,
+                "n": 0, "no_hit": 0, "discarded": 0, "out_cone": 0,
                 "ideal": [], "valid": [], "floor": [], "eye": [],
             }
             for lo, _ in TOF_DEAD_BANDS
