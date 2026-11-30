@@ -1388,3 +1388,35 @@ the mount guard), so one re-point moves the whole station. What rollback cannot 
 the other duck was current. Those rows are still on `results.csv` naming the checkpoint they were measured
 with, so they can be told apart and voided, but a card scored against one policy is not comparable to a card
 scored against another -- which is the reason the freeze is a script and not a symlink.
+
+## A second fast-band block: 54.6% -> 78.2%, and the clearance law flattened with it
+Grader is now `20261130T184620Z_model_877.pt` (ledger row 5, note records the fast-band regression and
+"crawl only"; the previous grader `20261130T145830Z_model_598` stays frozen and `--use` rolls back to it).
+Then a second block warm from it, same recipe — 280 iterations at 2,048 envs in 1,151 s, 0.40 training band,
+seed 43 this time — scored knobless at crawl against the grader's own two seeds:
+
+| policy | episodes | arrived | crashed | arrival median / p95 |
+|---|---|---|---|---|
+| grader `model_877` | 1,414 | 54.6% ±2.6 | 10.7% | 24.3 / 37.3 s |
+| block 2 `model_1156`, authored lane | 2,009 | **78.2% ±1.8** | 19.4% | 21.3 / 31.5 s |
+| grader `model_877`, unseen +0.19 m lane | 828 | 72.2% ±3.1 | 13.0% | 23.5 / 35.3 s |
+| block 2, unseen +0.19 m lane | 998 | **81.0% ±2.4** | 16.2% | 20.5 / 30.5 s |
+
++23.6 ±3.2 points on the authored lane, replicated across seeds (80.3% and 76.2% against the grader's 55.3%
+and 53.9%), and transfer improved too. The cost is crashes: 10.7% → 19.4%, i.e. +8.7 ±3.3. The forensics say
+the change is behavioural rather than pathological — median |y| went 0.13 m → 0.18 m, so the duck is using the
+lateral room it previously hugged the centre to avoid, median arrival 21.3 s against a 5.86 m route is
+~0.27 m/s mean inside a band that commands up to 0.35, and `no_contact` crashes fell from 23% to 9% of
+crashes, so less of the crash rate is phantom. It is the same trade the first block started — commit to
+reaching B — now taken much further, and it is still a crawl-band duck: commanded at 0.40 its predecessor
+fell to 25.1%, so nobody should assume this one got better at speed as well.
+
+**The participant guidance needs re-measuring before it is published.** The clearance law was measured on the
+old policy family, and for this duck the curve has largely flattened: +0.08 m gives 78.2% and +0.19 m gives
+81.0%, 2.8 points apart, where the same two margins were 46.9% and 62.4% for the fast-trained policy and
+17.1%–98.7% across the original ladder. Telling participants "your arrival rate is a function of your
+course's clearance" while grading them with a duck for which that is now nearly false would be exactly the
+kind of stale card this project keeps finding. The four-lane ladder at crawl, 128 envs, on the new candidate
+is ~32 minutes and should be run before the law goes on any card — if the slope really has flattened, the
+design lesson changes from "leave clearance" to "the duck will find the gap anyway", and what participants
+should be judged on becomes the needle end of the range, where it still bites.
