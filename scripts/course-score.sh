@@ -25,17 +25,21 @@ COURSE=""
 SEED_DERIVED=0
 BLOCK="-"
 # The leaderboard number must come from one fixed policy, not from each participant's own run — otherwise
-# a course's score is partly the participant's training luck, and two courses are not comparable. Point
-# CORRIDOR_HOUSE_CKPT at the shipped reference policy on event day; `auto` (newest checkpoint) is for
-# development, where "newest" is exactly what you want to grade against.
-CKPT="${CORRIDOR_HOUSE_CKPT:-auto}"
+# a course's score is partly the participant's training luck, and two courses are not comparable. This used
+# to default to `auto`, which quietly contradicted the promise the runbook makes out loud: with a rehearsal
+# run sitting in the logs directory, `auto` graded the whole board with an unfrozen duck from somebody's
+# block. The default is now house/CURRENT, resolved below; `--ckpt auto` still works and now has to be typed.
+CKPT="${CORRIDOR_HOUSE_CKPT:-}"
 
 # The house ledger records which ToF mount the reference policy was trained behind, because the sensor is
 # part of the policy's input: score a forward-mount policy through the shipping mount and it is being graded
 # on an observation it has never received, which produces a plausible-looking number about a different robot.
 # So the mount follows the checkpoint unless the operator set CORRIDOR_MOUNT deliberately.
 HOUSE_LEDGER=/data/lab/policies/house/house.csv
-ENVS=8
+# 128, not 8. Every published number in this project is a 128-env score, and an 8-env card moves in steps of
+# 12.5% — a card whose whole job is ranking courses cannot be printed at that resolution. Pass --envs 8
+# deliberately when you just want to see something move.
+ENVS=128
 SECS=180
 SEED=7
 while [ $# -gt 0 ]; do
@@ -79,6 +83,15 @@ echo
 echo "== stage 2: scored rollout (this is the slow part, ~$((SECS / 60 + 3)) min including Kit boot)"
 # Named out loud because it is the fairness of the whole exercise: every course on the board is graded by
 # this one policy, so a score ranks courses rather than training runs.
+if [ -z "$CKPT" ]; then
+  CKPT=$("$HERE/house-current.sh" 2>/dev/null | tail -1)
+  if [ -z "$CKPT" ]; then
+    CKPT=auto
+    echo "   [warn] house/CURRENT is empty, so there is no frozen grader to score against."
+    echo "          Falling back to the newest checkpoint: every card printed this way is a development"
+    echo "          number. Freeze one first: make house CKPT=<ckpt> ITERS=<n> MOUNT=<mount>"
+  fi
+fi
 if [ "$CKPT" = "auto" ]; then
   echo "   reference policy: NEWEST checkpoint (development mode — not a leaderboard grading policy)"
 else

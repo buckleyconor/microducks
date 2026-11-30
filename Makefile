@@ -143,6 +143,12 @@ results: ## show the results table the event claims rest on (PVC /data/lab/resul
 course-study: ## how many props a 5x1.2 lane can hold before it stops being driveable (CPU, no GPU)
 	@./scripts/course-difficulty-study.py $${COUNT:-120}
 
+arrival-curve: ## the measured clearance law: validator margin -> arrived/crashed, with 95% half-widths
+	@./scripts/arrival-curve.py $(if $(BLOCK),--block '$(BLOCK)')
+
+bundle: ## export everything another machine needs to run these ducks (OUT=/tmp/microduck-bundle)
+	@./scripts/export-for-portable-deploy.sh --out $(or $(OUT),/tmp/microduck-bundle) --verify
+
 p5-dryrun: ## event-day preflight, one command (add GPU=1 for a scored rollout, SERVICES=1 to test GPU handback)
 	@GPU="$${GPU:-0}" SERVICES="$${SERVICES:-0}" bash -c \
 	  'set --; [ "$$GPU" = 1 ] && set -- "$$@" --gpu; [ "$$SERVICES" = 1 ] && set -- "$$@" --services; \

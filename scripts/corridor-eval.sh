@@ -127,7 +127,8 @@ fi
 # "survived until the clock ran out", which mean episode length cannot do on its own.
 ARRIVAL=$(printf '%s' "$LAST" | grep -oE 'arrived=[0-9.]+' | cut -d= -f2)
 echo
-echo "  reference: compare corridor runs against corridor runs, and score courses only against the"
-echo "  house policy (make house). A low arrival rate is the participant's course working, not the"
-echo "  station failing -- what would be wrong is a course scored against a different policy, or a"
-echo "  cold 100-iteration run (mean_speed ~0.01 m/s) mistaken for a policy that chose to stop."
+echo "  reference: compare corridor runs against corridor runs, and grade courses only against house/CURRENT"
+echo "  (make house; course-score.sh resolves it for you). Under the current grader a HIGH arrival rate"
+echo "  means the course is too easy -- the card's 60-point term is suppression, so a course worth entering"
+echo "  should still hold the duck back. What would really be wrong: a course graded by a different policy,"
+echo "  or a cold 100-iteration run (mean_speed ~0.01 m/s) mistaken for a policy that chose to stop."

@@ -31,7 +31,11 @@ ITERS="${1:-240}"
 COURSE="${COURSE:-/data/lab/courses/participant-demo.json}"
 SEED="${SEED:-42}"
 PROFILE="${PROFILE:-station-gui}"
-ENVS_SCORE="${ENVS_SCORE:-32}"
+# 128, not 32. The scored rollout is capped by wall time (the pod runs `timeout 330`), not by env count, so
+# 128 envs costs the same 5.5 minutes and closes ~970 episodes instead of ~370. At 32 envs one arrival is
+# 0.3% of the sample and a checkpoint that looked like a winner came third of four at 1,341 episodes -- the
+# participant's own card deserves better than that.
+ENVS_SCORE="${ENVS_SCORE:-128}"
 
 read_pod() { $K exec deploy/station -- cat "$1" 2>/dev/null | tr -d '\r' | tail -1; }
 

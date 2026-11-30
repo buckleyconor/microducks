@@ -1529,12 +1529,81 @@ Numbers that are current and defensible: grader `1156` on `participant-demo` at 
 
 Open, in the order I'd take them: (1) re-weight the course card or grade a harder regime -- progress-
 suppression has lost its range (a needle lane now yields 74%) while crashes still span 20.9% -> 0.4%;
-(2) reconcile the viewer's live `arrived` counter with the graded number before anything from a viewport is
-quoted on stage (the live sample read 92% over 39 episodes where the card says 76.8%); (3) a third rehearsal
-block to tighten the 58-78% band; (4) confirm the block's slot in the agenda at ~17 min + ~6 min scoring.
+(2) a third rehearsal block to tighten the 58-78% band; (3) confirm the block's slot in the agenda at
+~17 min of gradient plus the scoring cell, which is now the same length as the block at 128 envs;
+(4) a `STATION=local` exec mode so the scripts run on a machine without microk8s (GB10, see the
+deployment guide) -- every script today shells into `deploy/station`.
 
-Viewer session that was running when this was committed: `ENVS=36 COURSE=participant-demo SECS=2700`
-(`logs/viewer-sweep-20261130T213641Z.log`), `CAM_SWEEP=1 CAM_CYCLE_S=42 CAM_SWEEP_CYCLES=20` -- a 42 s
-follow/pull-back/truck shot, 20 takes, camera released ~21:51:30Z, window to ~22:22Z. Kill with
-`pkill -f 'i[a]aclab -p /tmp/gui-play.py'` inside the pod; the GPU holds ~31 GiB while it runs, so no scoring
-or training cells are safe alongside it.
+Closed during the doc audit that followed: the viewer's live `arrived` counter did reconcile once the sample
+grew -- it converged to 77.6% arrived / 22.4% crashed over 85 episodes against the graded 76.8% +-2.6 /
+20.8%, so the earlier 92% was a 39-episode artefact. Nothing quoted from a viewport needs a caveat beyond
+the sample size, which the viewer prints.
+
+No viewer session is running and the device is idle (`0 %, 72 MiB`). The sweep session named below
+(`logs/viewer-sweep-20261130T213641Z.log`, `ENVS=36 CAM_SWEEP=1 CAM_CYCLE_S=42 CAM_SWEEP_CYCLES=20`) was
+stopped after the recording. The kill pattern that works is `pkill -f gui-play.py` **inside the pod** --
+killing the `isaaclab -p /tmp/gui-play.py` command line instead kills the wrappers and leaves Kit alive as
+an orphan holding ~31 GiB, which is how that session actually ended. The GPU holds ~31 GiB while a viewer
+runs, so no scoring or training cells are safe alongside it.
+
+## Documentation audit, an export path for other machines, and two defaults that contradicted the runbook
+
+The ask was "are the docs true, and what does a Dell Pro Max with GB10 need?". Answer: three documents were
+materially wrong, the answer to "can we export the checkpoints" is yes with caveats worth writing down, and
+the audit turned up two script defaults that quietly broke promises the runbook makes out loud.
+
+**What was wrong and is now rewritten.** `microduck_event_guide.md` was still the pre-build plan: one GB10
+per participant, SimReady ramps dragged into a starter `.usd`, validation through `isaaclab play`. None of
+that is what got built (one station with a queue, four validated props in a corridor, `isaaclab -p` because
+this image cannot import `pxr` before Kit). `microduck_gb10_deployment_guide.md` was generic scaffolding and
+is now a real deployment document. `EVENT_RUNBOOK.md` carried four stale claims that would have been said
+out loud to an audience: that arrival is ~1 in 8 (the grader arrives 76.8%), that 0% arrivals is "the
+expected reading" (it is now a fault signature), that 100-iteration crawl blocks are the block (they
+collapse), and that the shaped recipe peaks at 61.9 GiB (attribution artefact; 31.0 GiB quiet). Its grader
+section described a two-policy world that no longer exists.
+
+**Two defaults that were lies, found by reading instead of running.**
+1. `course-score.sh` defaulted `CKPT` to `auto` -- the *newest checkpoint anywhere*. Every card printed
+   without `--ckpt` was graded by whatever duck had most recently been saved, while §4b promises one frozen
+   policy grades the board. Caught live: the audit's own verification run resolved to
+   `2026-11-30_20-58-21/model_936.pt`, an unfrozen 20-iteration rehearsal checkpoint, and the pod was still
+   rolling it out after the host script was killed. Default is now `house/CURRENT` (mount read from the
+   ledger); `--ckpt auto` still works and now has to be typed; an empty `CURRENT` warns instead of
+   silently grading with a stranger.
+2. `course-score.sh` defaulted to **8 envs** -- a card that ranks courses moving in 12.5-point steps, while
+   every published number is 128 envs. Now 128, and the reason it is free: the rollout is wall-capped
+   (`timeout 330`), so 128 envs costs the same 332 s and closes 971 episodes instead of ~60.
+   `participant-block.sh` moved 32 -> 128 for the same reason.
+
+**Parity re-measure, same evening, same protocol.** Grader on `participant-demo`, seed 7, 128 envs, crawl,
+no knobs: **78.1% arrived, 19.4% crashed, n=971, 332 s wall** against the published 76.8% +-2.6 / 20.8%.
+That is the pass band a new machine has to land inside, so it is now written into the GB10 guide as the gate.
+
+**Attribution fix worth keeping in mind:** the preload is **54.6% +-2.6 arrived, 10.7% crashed**
+(`184620Z_model_877`). Several notes quoted 46.4% +-3.8 / 15.1% for it -- those belong to the *first*
+generation freeze (`145830Z_model_598`), which is also the policy whose crawl-band collapse ladder
+(46.4 -> 18.2 -> 2.4 -> 0.0%) is quoted elsewhere. Same numbers, different duck; the docs now agree with
+`participant-block.sh`, which had it right all along.
+
+**Export: `./scripts/export-for-portable-deploy.sh --out ~/microduck-bundle --verify`** (also `make bundle`).
+79 MB, 132 files, digests re-checked after the tar is written. It carries every frozen policy *with its
+agent cfg sidecar*, `house.csv`, both pointers, 75 courses, `tasks/`, `results.csv`, the operator scripts,
+and a manifest of the environment variables that are behaviour rather than preference. Two findings from
+building it: (a) `contrib/microduck_obstacle` is **not in this repo** -- it rides inside the station image,
+and the grader's own agent cfg imports its distribution class, so the export refuses to finish without it
+(364 KB, now bundled as `task-package/`); (b) the pre-11-30 freezes have no sidecar and their run
+directories are gone, so `20261129T085034Z_model_299` is rollback-by-weights only and will not load in a
+fresh viewer.
+
+**What actually has to agree for a checkpoint to run anywhere:** actor obs width **1,343** (critic 1,363),
+actor `[128,128]` tanh with the shipped obs normaliser, 6 actions, the `MicroDuckBrakingBetaDistribution`
+class, and `mdp/actions.py` -- the gait decoder, the `(0.35, 0.12, 0.75)` caps and the `forward x 0.35`
+lateral limit are environment code. rsl_rl's auto-exported `exported/policy.onnx` (~67 KB + 768 KB) is
+actor + normaliser only; shipping it as "the duck" would run a different animal than the one scored.
+
+**The GB10 answer, in three lines:** the artifacts transfer and the container does not (this image is
+x86_64, GB10 is aarch64); every script shells into `deploy/station` so a bare workstation needs either
+microk8s rebuilt on Arm64 or the in-pod layer run directly (a `STATION=local` exec shim plus a `LAB_ROOT`
+override is about a day of work and is now the top open item here); and every throughput number -- 3.84-4.11
+s/iter, 31.0 GiB, 240 iterations -- is a station number that has to be re-measured before anyone quotes an
+agenda from it.
