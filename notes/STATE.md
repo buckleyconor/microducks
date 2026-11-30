@@ -1102,3 +1102,38 @@ handing it faster commands produces exactly what the table shows — the same ba
 with less time to recover and no new ability to translate around the prop. Speed is a **training condition**,
 not a runbook dial. Next cell: train at 0.24–0.30 and score there, to see whether the arrival survives a
 lower trained speed or whether 0.36 mean is genuinely the floor for completion.
+
+## Trained at 0.30: the fine-tune peaks mid-run and then decays into freezing — and the newest checkpoint is the bad one
+The sweep left one question: is the arrival a property of the 0.32–0.40 band, or of *having been trained at
+some speed that gives the cone authority*? Trained the same soft shape at `CORRIDOR_DEST_SPEED=0.30`
+(commands sampled 0.24–0.30, read back as `destination speed raised to 0.24-0.30 m/s`), 300 iterations,
+2,048 envs, rc=0 in 1116 s, 3.61 s/iter, peak 31.1 GiB, and scored **at the matched speed** on the same
+authored lane, 32 envs × 180 s, seed 7, forward.
+
+| checkpoint | arrived | furthest x | median outcome time | crashed | held-back points |
+|---|---|---|---|---|---|
+| `model_400` (mid-run) | 0.2% (1 arrival, **23.3 s**) | **+2.40 m (98%)** | 11.5 s | 89.2% | 1.2 / 60 |
+| `model_598` (final) | 0.0% | **+0.20 m (54%)** | **45.0 s (clock)** | **2.5%** | 27.6 / 60 |
+
+Two answers, one of them unwelcome.
+
+1. **The arrival is not a 0.40-m/s phenomenon.** A duck trained at a mean 0.27 m/s arrived once in ~285
+   episodes at 23.3 s against the 45 s clock. So the cone argument holds directionally — the policy needs
+   *some* lateral authority, and it needs to have been trained where it has it — but there is nothing special
+   about 0.40, and the previous section's "speed is a training condition" should be read as "the trained band
+   changes what policy survives to the end", not as a threshold.
+2. **This run collapsed between iteration 400 and 598, and the collapse is invisible in the final numbers if
+   you only ever score the newest checkpoint.** It went from charging (98% of the lane, 89% crashes, one
+   arrival) to standing at 54% of the lane with a 2.5% crash rate and the clock as its terminal event. The
+   late-iteration training block already said so: time_out 84.5%, collision 13.3%, arrived 1.1%. That is the
+   reward economics working as designed and then too well — with `life=-0.02/step`, `risk=-4`, `fail=-30` and
+   a gap it cannot thread, the cheapest remaining policy is to stop moving, and once stopped the crash rate
+   falls to 2.5%, which removes the only signal that would push it back. The 0.40-trained run finished at
+   0.7% arrived because it never found that basin inside 300 iterations; the 0.30 run did.
+
+Consequence for the harness, not just this run: `train-warm.sh`'s newest-run `ls -t` branch,
+`corridor-eval.sh auto`, and anything that takes "the newest checkpoint" will ship the frozen duck. The
+trajectory check that used to be a hypothesis ("does the fine-tune peak early and then decay into freezing —
+answerable with two 6-minute scores and no training") is now answered: **yes, it can, within one run.**
+Checkpoint selection is therefore part of the recipe, and a 300-iteration fine-tune should be scored at more
+than its last iteration before anything is frozen into `house.csv`.
