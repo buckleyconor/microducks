@@ -1336,3 +1336,36 @@ path — the branch where the ledger had answered and agreed fell through to the
 branch that says "matches the house ledger row". And the fine-tune agenda itself needs restating: if a block
 is scored on arrivals, the block should not be 240 crawl-band iterations on a needle lane, because that is
 now a measured way to get 0%.
+
+## A 19-minute block that works: 45.9% -> 54.6% arrivals, warm from the frozen duck, trained fast and shipped crawl
+The crawl-band fine-tune above collapsed to 0%. This is the same 18-minute budget spent the way the
+measurements say to spend it — warm start from the frozen policy, `CORRIDOR_DEST_SPEED=0.40` so the duck has
+lateral authority while it learns, the guided reward shape, `course_mix=0.25` (25% pool), 280 iterations at
+2,048 envs in 1,108 s, `rc=0`, `model_877.pt`. Scored on `participant-demo.json`, 128 envs, knobless crawl —
+the shipping condition — on two seeds, against the frozen policy on the same two seeds:
+
+| | episodes | arrived | crashed | arrival median |
+|---|---|---|---|---|
+| frozen `20261130T145830Z_model_598` | 1,320 | 45.9% ±2.7 | 15.6% | 27.6 s |
+| after the block (`model_877`) | 1,414 | **54.6% ±2.6** | **10.7%** | 24.3 s |
+
++8.7 points ±3.8, i.e. 2.3σ — the first training result in this project that clears its own error bars — and
+it replicates rather than rides one seed: 55.3% (seed 7) and 53.9% (seed 11) against the frozen duck's 46.4%
+and 45.4%. It also transfers *better*: on the unseen `medium-lane` (+0.19 m) it returns 72.2% ±3.1 against the
+frozen duck's 64.9% ±3.5, and the crash rate at crawl went down rather than up.
+
+The cost is instructive. Commanded at the band it was trained in, the same checkpoint *regresses*: 25.1% ±2.5
+arrived, 62.9% crashed, median outcome 11.2 s (the frozen duck manages 46.9%/51.2% there). The mechanism is
+the arrival credit, which was dead for every policy trained before the `time_out` fix and is now live at
++100 per finish: PPO has found the trade the reward actually offers — get to B, whatever the route — and at
+0.13 m/s that instinct is safe while at 0.36 m/s it is fatal. Since the event ships crawl-only, the trade is
+the one we wanted; it is worth knowing that this duck is *not* a fast duck, and that the shipping decision is
+doing real work.
+
+TensorBoard called this run worse. `Train/mean_reward` went +0.79 → −26.7, `horizon_survival_rate` 1.00 →
+0.02, `obstacle_collision` terminations 42% — the return fell by 3,500% while the arrival rate rose by 8.7
+points, because crashes cost 30 each and the policy bought finishing with a higher crash rate in training's
+noisy rollouts. `read-tb.py` exists to answer "did it improve?" with numbers instead of by watching a duck, and
+on this run those numbers are the wrong numbers: for this task the answer is the scorecard, not the RL return.
+Training-time `Episode_Termination/arrived` did climb to 49%, which is the one curve that tracked the truth —
+and it is only visible because arriving stopped being a failure.
