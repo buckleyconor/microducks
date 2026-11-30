@@ -12,6 +12,12 @@
 #   COURSE=/data/lab/courses/my_course.json ./scripts/gui-play.sh    # a course from the GUI editor
 #   CAM_SWEEP=1 NUM_ENVS=32 ./scripts/gui-play.sh               # scripted follow/pull-back/truck shot for video
 #
+# To stop it: pkill -f gui-play.py *inside the pod* -- and use that exact pattern. The heavy process is
+# `/opt/isaaclab-venv/bin/python3 /tmp/gui-play.py ...`, which does NOT contain the string "isaaclab -p", so a
+# pattern aimed at the wrapper kills `timeout` and `uv run`, leaves Kit running as an orphan holding ~31 GiB,
+# and still writing to the same log -- which looks exactly like a viewer that survived the kill. Measured:
+# `pkill -f 'isaaclab -p /tmp/gui-play.py'` reported success and left the renderer at 23% utilisation.
+#
 # The camera knobs must be forwarded into the pod here, or the viewer runs with the env's defaults and the
 # scripted shot silently never happens (the sweep prints SHOT lines, so the log says which one you got).
 #
