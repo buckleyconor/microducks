@@ -1508,3 +1508,33 @@ overhead shot does (the viewport owns camera state and pushes it to USD; a raw c
 next frame), and the log prints each shot as it starts, so a take that silently didn't happen is visible.
 Measured live at 32 envs with the frozen grader: 42 s cycle, 32 tiles, span 70 m x 70 m, two cycles then
 `SHOT done -- camera released`.
+
+## State of play at the end of this session (resumable handoff)
+Grading instrument: `house/CURRENT` -> `/data/lab/policies/house/20261130T202117Z_model_1156.pt`, mount
+`forward`, crawl-only. Participant preload: `house/WARM_START` ->
+`/data/lab/policies/house/20261130T184620Z_model_877.pt`, deliberately one block behind. Roll back with
+`make house USE=<timestamp>`; `make house` shows CURRENT plus the ledger (6 rows). Both files were scored at
+128 envs on two seeds before being chosen, and the roll-back path was drilled in a scratch house directory
+before it was trusted.
+
+What to tell a participant: `make participant-block` (240 iterations default, ~16.4 min of gradient + ~35 s
+boot, then a 32-env card in ~6 min, scored outside the training window). Expectation to state out loud: starts
+at 54.6% arrivals, one block lands in **58-78%** (typical ~70%) with crashes **7-24%**; the recipe is pinned in
+the script because every mistyped variant measured 0.0%.
+
+Numbers that are current and defensible: grader `1156` on `participant-demo` at crawl **76.8% ±2.6 arrived,
+20.8% crashed** (n=1,010); the clearance ladder on this duck is 73.9 / 76.8 / 81.8 / 98.2% at margins
++0.04 / +0.08 / +0.19 / +0.26 m, i.e. compressed at the bottom compared with the old family's
+17.1 / 46.9 / 62.4 / 98.7%.
+
+Open, in the order I'd take them: (1) re-weight the course card or grade a harder regime -- progress-
+suppression has lost its range (a needle lane now yields 74%) while crashes still span 20.9% -> 0.4%;
+(2) reconcile the viewer's live `arrived` counter with the graded number before anything from a viewport is
+quoted on stage (the live sample read 92% over 39 episodes where the card says 76.8%); (3) a third rehearsal
+block to tighten the 58-78% band; (4) confirm the block's slot in the agenda at ~17 min + ~6 min scoring.
+
+Viewer session that was running when this was committed: `ENVS=36 COURSE=participant-demo SECS=2700`
+(`logs/viewer-sweep-20261130T213641Z.log`), `CAM_SWEEP=1 CAM_CYCLE_S=42 CAM_SWEEP_CYCLES=20` -- a 42 s
+follow/pull-back/truck shot, 20 takes, camera released ~21:51:30Z, window to ~22:22Z. Kill with
+`pkill -f 'i[a]aclab -p /tmp/gui-play.py'` inside the pod; the GPU holds ~31 GiB while it runs, so no scoring
+or training cells are safe alongside it.
