@@ -198,6 +198,19 @@ def _draw_course(rng: random.Random, num_props: int, clearance: float):
 # because a scored rollout wants the diagnosis and has no agenda to keep; training leaves it off.
 FORENSICS = os.environ.get("CORRIDOR_FORENSICS", "0") == "1"
 
+# `CORRIDOR_TOF_DEAD=1`: the near-field probe. The crash forensics say most crashes deliver no return within
+# 0.30 m of a prop that is physically touching the duck, and a third deliver *nothing at all*. Two unrelated
+# faults print that identical line: the corruption model discarding returns it did receive (`minimum_distance`
+# at 0.12 m, the grazing-floor sigmoid past 0.55 m), or the raycast producing no hit in the first place (rays
+# starting inside the prop's collision hull, or a target mesh that is not where the collision geometry is).
+# The fixes are opposite -- one is a sensor-model parameter, the other is USD geometry -- so they have to be
+# told apart, which is done by keeping the sensor's *ideal* capture beside the frame the policy is handed,
+# banded by true prop distance. Reads 64 rays per env per sampled step, so it is refused above 64 envs rather
+# than silently halving a 2,048-env run the way `CORRIDOR_FORENSICS` does.
+TOF_DEAD = os.environ.get("CORRIDOR_TOF_DEAD", "0") == "1"
+
+TOF_DEAD_BANDS = ((0.0, 0.12), (0.12, 0.30), (0.30, 0.60), (0.60, 1.00), (1.00, 2.00), (2.00, 99.0))
+
 
 # Reward weights, overridable. "The duck creeps and never arrives" is a claim about the reward shape, and
 # testing it requires the shape to be movable rather than baked. Defaults are what every run before
@@ -903,6 +916,112 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
         except Exception:  # noqa: BLE001 — forensics must never be able to kill a run being scored
             pass
 
+    if TOF_DEAD and env.num_envs <= 64 and int(st["step"]) % int(os.environ.get("CORRIDOR_TOF_DEAD_EVERY", "5")) == 0:
+        # `no_hit` = not one of the 64 zones hit anything in the ideal capture. `discarded` = the ideal capture
+        # hit something but the delivered frame carries no valid return, i.e. the corruption model threw it
+        # away. Those two words are the whole point of the block.
+        try:
+            tof = env.scene["head_tof"]
+            delivered = tof.observation
+            raw = tof.data.output["distance_to_image_plane"].torch.reshape(delivered.shape)
+            # `output` is already clipped: a ray that hit nothing and a ray that hit something beyond
+            # `max_distance` both read 0.0, so "the frame is empty" means two opposite things. The
+            # unclipped ray distance is the only thing that separates them; ask for it, and fall back to
+            # the clipped view while saying so once rather than quietly reporting fewer hits than there were.
+            try:
+                true_d = tof.data.ray_hits_distance.torch.reshape(delivered.shape)
+                hits = torch.isfinite(true_d) & (true_d > 0.0)
+                beyond = hits & (true_d > tof.cfg.max_distance)
+            except Exception as exc:  # noqa: BLE001
+                if not st.get("tof_dead_dist_warned"):
+                    print(f"[corridor] tof_near_field: unclipped ray distance unavailable ({exc}); "
+                          f"'no_hit' below also counts hits beyond max_distance", flush=True)
+                    st["tof_dead_dist_warned"] = True
+                hits = raw > 0.0
+                beyond = torch.zeros_like(hits)
+            ok = (
+                torch.isfinite(delivered)
+                & (delivered >= tof.cfg.randomization.minimum_distance)
+                & (delivered <= tof.cfg.max_distance)
+            )
+            # Same floor test the corruption model itself uses (flat floor at world z = 0), so "is this
+            # return the ground?" is answered with the sensor's own rule and not a second opinion.
+            floor_hit = tof.ray_hits_w.torch[:, :, 2].reshape_as(delivered).abs() < 1e-3
+            prop_pos = torch.stack(
+                [env.scene[name].data.root_link_pos_w.torch[:, :2] for name in PROP_SLOTS], dim=1
+            )
+            gap = ((duck_pos[:, None, :] - prop_pos).norm(dim=-1) - st["radii"].unsqueeze(0)).min(dim=1).values
+            # The sensor's own standoff, not the body's. `minimum_distance` invalidates a *sensor-to-surface*
+            # distance, and the eye sits forward of the root, so the body can be touching a prop while the
+            # sensor is a different distance away — which is the quantity the dead zone is defined on.
+            pos_w = tof.data.pos_w
+            sensor_pos = (pos_w.torch if hasattr(pos_w, "torch") else pos_w)[:, :2]
+            sensor_gap = (
+                (sensor_pos[:, None, :] - prop_pos).norm(dim=-1) - st["radii"].unsqueeze(0)
+            ).min(dim=1).values
+            # Is the nearest prop even inside the cone? The half-angle is atan(aperture/2 / focal) = 26.6 deg
+            # for this pattern, so a prop outside it cannot be reported no matter how good the sensor is.
+            # "Heading" here is the head's own motion over the last sample, not a quaternion: two quaternion
+            # conventions have already produced two confident wrong answers about this sensor's aim
+            # (notes/TOF-MOUNT.md), and a walked-straight duck's motion is the heading without the guessing.
+            prev = st.get("tof_dead_prev")
+            if prev is not None:
+                mv = sensor_pos - prev["pos"]
+                moving = mv.norm(dim=-1) > 0.01
+                to_prop = prop_pos - sensor_pos
+                dprop = to_prop.norm(dim=-1)
+                nearest = dprop.argmin(dim=1)
+                vec = to_prop[torch.arange(len(sensor_pos), device=sensor_pos.device), nearest]
+                cosang = (
+                    (mv * vec).sum(dim=-1)
+                    / mv.norm(dim=-1).clamp(min=1e-6)
+                    / vec.norm(dim=-1).clamp(min=1e-6)
+                )
+                out_of_cone = moving & (cosang < math.cos(math.radians(26.6)))
+            else:
+                out_of_cone = torch.zeros(len(sensor_pos), dtype=torch.bool, device=sensor_pos.device)
+            st["tof_dead_prev"] = {"pos": sensor_pos.clone()}
+            near_raw = torch.where(hits, raw, torch.full_like(raw, float("inf"))).flatten(1).amin(dim=1)
+            near_ok = torch.where(ok, delivered, torch.full_like(delivered, float("inf"))).flatten(1).amin(dim=1)
+            any_hit = hits.flatten(1).any(dim=1)
+            any_ok = ok.flatten(1).any(dim=1)
+            any_far = beyond.flatten(1).any(dim=1)
+            n_valid = ok.flatten(1).sum(dim=1).to(delivered.dtype)
+            floor_share = torch.where(
+                ok, floor_hit.to(delivered.dtype), torch.zeros_like(delivered)
+            ).flatten(1).sum(dim=1) / n_valid.clamp(min=1.0)
+            if "tof_dead" not in st:
+                st["tof_dead"] = {
+                    f"{lo:.2f}": {
+                        "n": 0, "no_hit": 0, "discarded": 0, "far": 0, "out_cone": 0,
+                        "ideal": [], "valid": [], "floor": [], "eye": [],
+                    }
+                    for lo, _ in TOF_DEAD_BANDS
+                }
+                st["tof_dead_n"] = 0
+            cap = int(os.environ.get("CORRIDOR_TOF_DEAD_MAX", "20000"))
+            if st["tof_dead_n"] < cap:
+                for lo, hi in TOF_DEAD_BANDS:
+                    m = (gap >= lo) & (gap < hi)
+                    if not bool(m.any()):
+                        continue
+                    b = st["tof_dead"][f"{lo:.2f}"]
+                    b["n"] += int(m.sum())
+                    b["no_hit"] += int((m & ~any_hit).sum())
+                    b["discarded"] += int((m & any_hit & ~any_ok & ~any_far).sum())
+                    b["far"] += int((m & ~any_ok & any_far).sum())
+                    b["out_cone"] += int((m & out_of_cone).sum())
+                    b["ideal"] += near_raw[m].tolist()
+                    b["valid"] += near_ok[m].tolist()
+                    b["floor"] += floor_share[m].tolist()
+                    b["eye"] += sensor_gap[m].tolist()
+                st["tof_dead_n"] += int(((gap >= 0.0) & (gap < TOF_DEAD_BANDS[-1][1])).sum())
+            st["tof_dead_envs"] = int(env.num_envs)
+        except Exception as exc:  # noqa: BLE001 -- but say so once: a probe that fails silently is a probe that lies
+            if not st.get("tof_dead_warned"):
+                print(f"[corridor] tof_near_field probe unavailable: {type(exc).__name__}: {exc}", flush=True)
+                st["tof_dead_warned"] = True
+
     fresh_crash = st["crashed"] & ~st.get("crash_seen", torch.zeros_like(st["crashed"]))
     if bool(fresh_crash.any()):
         rows = fresh_crash.nonzero().flatten()
@@ -1142,6 +1261,41 @@ def arrival_monitor(env, print_every: int = 64, finish_tolerance: float = 0.1) -
                 f"median={pct(st['arrival_times'], 0.5):.1f}s p95={pct(st['arrival_times'], 0.95):.1f}s"
             )
         print(line)
+    if TOF_DEAD and st.get("tof_dead") and st["tof_dead_n"] >= int(os.environ.get("CORRIDOR_TOF_DEAD_PRINT", "1500")):
+        # One line per band. Read it as: at this true distance from the nearest prop, does the duck's own
+        # sensor see it, and if not, did the raycast miss or did the corruption model throw the answer away?
+        # Counts reset per print, so the table describes the interval rather than drifting into a mean of
+        # the whole run.
+        def _med(xs):
+            finite = sorted(x for x in xs if x < float("inf"))
+            return finite[len(finite) // 2] if finite else float("nan")
+
+        rows = []
+        for lo, hi in TOF_DEAD_BANDS:
+            b = st["tof_dead"][f"{lo:.2f}"]
+            if not b["n"]:
+                continue
+            rows.append(
+                f"  [{lo:.2f},{hi:.2f})m n={b['n']} eye_gap={_med(b['eye']):+.2f}m "
+                f"median_ideal={_med(b['ideal']):.2f}m median_delivered={_med(b['valid']):.2f}m "
+                f"no_hit={100.0 * b['no_hit'] / b['n']:.0f}% discarded={100.0 * b['discarded'] / b['n']:.0f}% "
+                f"beyond_range_only={100.0 * b['far'] / b['n']:.0f}% "
+                f"prop_outside_cone={100.0 * b['out_cone'] / b['n']:.0f}% "
+                f"floor_share_of_valid={100.0 * sum(b['floor']) / len(b['floor']):.0f}%"
+            )
+        print(
+            f"[corridor] tof_near_field: n={st['tof_dead_n']} envs={st.get('tof_dead_envs')} "
+            f"ideal=pre-corruption capture, delivered=what the policy is handed\n" + "\n".join(rows),
+            flush=True,
+        )
+        st["tof_dead"] = {
+            f"{lo:.2f}": {
+                "n": 0, "no_hit": 0, "discarded": 0, "far": 0, "out_cone": 0,
+                "ideal": [], "valid": [], "floor": [], "eye": [],
+            }
+            for lo, _ in TOF_DEAD_BANDS
+        }
+        st["tof_dead_n"] = 0
     return torch.zeros(env.num_envs, device=env.device)
 
 

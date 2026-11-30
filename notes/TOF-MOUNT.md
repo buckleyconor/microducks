@@ -134,3 +134,63 @@ CORRIDOR_MOUNT=forward ./scripts/corridor-eval.sh <ckpt> 8 150 7
 Caveats that survive: this is still one lane family at one seed and 8 envs (~26–47 episodes, so ±10 points
 of noise on a rate), and `forward` is not the MicroDuck's hardware. Treat the 35-point gap as the size of the
 sensor effect, not as a target achievable on any course.
+
+## The near field, measured (2026-11-30): what actually blanks a frame, and `crash_tof` was the wrong instrument
+
+Question asked: the watch-session complaint was "the duck walks into a prop, so the sensor must not be
+working". `CORRIDOR_FORENSICS=1` answered "68% of crashes deliver nothing within 0.30 m of the prop that is
+touching the duck, and half deliver nothing at all", which reads as the corruption model eating the near
+field. That answer was wrong, and the instrument was the reason.
+
+The probe that settles it is `CORRIDOR_TOF_DEAD=1` in `corridor_env.py` (refused above 64 envs, so it can
+never halve a training run the way forensics does; `CORRIDOR_TOF_DEAD_EVERY`, `_PRINT` and `_MAX` tune it).
+It keeps the sensor's **ideal pre-corruption capture** beside the frame the policy is handed, banded by true
+prop distance, and separates *no ray hit anything* from *the ray hit something beyond `max_distance`* — the
+`output` buffer clips both to 0.0, so reading `output` alone cannot tell a blind frame from a distant one.
+Harsh shaped policy (`2026-11-29_21-59-13/model_598.pt`), participant lane, 6 envs, 150 s, 23 windows ×
+~1,200 sampled steps:
+
+| body–prop gap | eye–prop gap | median ideal | median delivered | no_hit | **discarded** | beyond range | **nearest prop outside the ±26.6° cone** | floor share of valid |
+|---|---|---|---|---|---|---|---|---|
+| <0.12 m | +0.06 | 0.16–0.53 | ≈ ideal | 0–2% | **2–12%** | **0%** | **31–45%** | 0% |
+| 0.12–0.30 | +0.18 | 0.35 | 0.35 | 0–2% | **0%** | 0% | 22–36% | 0–1% |
+| 0.30–0.60 | +0.39 | 0.51–0.99 | ≈ ideal | 0–19% | 0–2% | 0% | 20–34% | 1–2% |
+| 0.60–1.00 | +0.75 | 0.80 | 0.81 | 2–13% | 0–2% | 0% | 21–44% | 1–9% |
+
+What that says:
+
+* **The corruption model is not the culprit.** `discarded` is 0–3% in almost every window and
+  `beyond_range_only` is 0% everywhere; delivered tracks ideal to about a centimetre at every distance. The
+  0.12 m `minimum_distance` dead zone is real but it is roughly the duck's own body length, and it is not
+  what empties frames during an approach.
+* **What empties frames is time and angle, not distance.** `no_hit` runs 5–19% at mid range on a 15 Hz sensor
+  driving a 50 Hz loop with 0–1 frames of latency and 2% packet loss, whose per-env frame history is cleared
+  on reset — and the same mechanism makes 21 of 55 *spawn* frames empty (`at_spawn_sensor:
+  returns_missing=21` alongside `rays_beyond_0.6m=634/635`, which only coexist if some envs have no delivered
+  frame at all rather than a bad one). A policy at 0.13 m/s loses a 0.3 m decision window for up to ~67 ms at
+  a time, and loses it at random.
+* **A third to a half of near-field steps have the prop outside the cone.** The pattern is 8×8 at
+  `focal_length=1.0`, `aperture=1.0` → ±26.6°, i.e. a 53° window on a duck that crashes with median |y| =
+  0.12 m in a 1.2 m lane. Grazing crashes happen at the *side* of the head, where this sensor has no rays.
+* **`floor_share_of_valid` is 0–9%**, so this is not the shipping-mount failure above. With `forward` the eye
+  is looking at objects, not at the floor.
+* **Therefore `crash_tof` (`blind=`, `no_return=`) is not to be trusted as an impact measurement.** Dense
+  sampling of these same rollouts puts empty frames at 0–3% of near-field steps, which cannot square with 68%
+  of crashes being blind: the crash sample is a *single* read taken inside a reward term at the control rate
+  on a 15 Hz sensor, and its spawn-time sibling is already known to come back empty 38% of the time. Read it
+  as "the instrument had no frame at that instant", not as "the duck could not see the prop". Fixing it means
+  sampling ideal + delivered + `sample_age` together at the crash step, which is the next 4-minute run.
+
+Reproduce: `COURSE=/data/lab/courses/participant-demo.json CORRIDOR_MOUNT=forward CORRIDOR_FORENSICS=1
+CORRIDOR_TOF_DEAD=1 CORRIDOR_TOF_DEAD_EVERY=2 CORRIDOR_TOF_DEAD_PRINT=1200
+./scripts/corridor-eval.sh <ckpt> 6 150`.
+
+## What the avoidance reward is actually computed from
+
+The `approach` term (`REW_RISK`, the dial the softening moves) is
+`mdp.obstacle_approach_risk(safety_distance=0.15, time_horizon=2.0, robot_radius=0.12)`, whose own docstring
+says: *"Ground is excluded: this uses only the task's obstacle geometry, not ToF."* So the penalty the policy
+learns to dodge is computed from ground-truth prop distances while the observation it must act on is a 53°
+cone with r = +0.55 correlation to those distances. Doubling `risk` therefore buys pressure without buying
+information — which is the honest mechanism behind "it walks at the props": privileged critic-free shaping on
+an observation that does not contain the dodge.

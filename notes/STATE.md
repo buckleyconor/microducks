@@ -978,3 +978,51 @@ already there and the clock is what is hiding it.
 clean, but 61.9 GiB is not a number to discover in front of a queue: either lower the mix, lower
 `CORRIDOR_NCONMAX`, or re-run `make mempool` and a scored rollout on the exact event config and write the
 measured peak into the runbook before the day.
+
+## Softened dials, measured: median x −0.12 → +1.45 m and crashes 94.5% → 55.1%, and still no arrival
+The shaped fine-tune's own costs were `fail=-10 / risk=-2` (baseline −30/−4), so the pair was moved back and
+everything else held: same warm start (`20261129T085034Z_model_299.pt`), same shape (`new_ground=40/m`,
+`waypoints=25` at 25/50/75%, `life=-0.02/step`, `arrival=100`), same `course_mix=0.25`, same
+`entropy=0.01 lr=1e-4 desired_kl=0.02`, same forward mount, 300 iterations, seed 42, 2,048 envs. Weights were
+read back off the built reward table (`approach -4.0`, `failure -30.0`, `goal_arrival 100.0`), not echoed from
+the shell, because a knob forwarded is not a knob applied.
+
+| policy | arrived | median x | furthest x | median time | crashed | course score |
+|---|---|---|---|---|---|---|
+| harsh (`fail −10 risk −2`) | 0.3% | −0.12 m | +2.40 m (98%) | 16.8 s | 94.5% | 30 |
+| soft (`fail −30 risk −4`) | 0.0% | **+1.45 m** | +2.36 m (97%) | 21.6 s | **55.1%** | 20 |
+
+Scored on the authored lane, 32 envs × 180 s, seed 7, forward mount both sides, `course_mix` unset
+(`results.csv` rows 2026-11-29T22:31:35Z and 2026-11-30T09:15:36Z, same course bytes).
+
+In-training quartiles over the 300 iterations say the same story from the other side: arrived
+0.4% → 14.6% (harsh ended at 10.6%), collision 74.0% → 31.9% (harsh ended at 73.7%), time_out
+0.4% → **52.2%** (harsh 15.2%). So the dials did what the argument predicted — a duck that finishes rather
+than charges — and the headline they bought is the first *positive* median distance ever measured on this
+lane: the duck now gets past the trash can and the box instead of dying at the box's face at x = −0.10 m.
+
+What they did not buy is completion, and the reason is arithmetic: `p95 = 45.0 s` against a 45 s clock, i.e.
+the clock is still the terminator. This is the second independent measurement pointing at the same lever —
+the harsh run's single arrival took 40.1 s of 45 — so `CORRIDOR_DEST_SPEED` is now the cell to run, per the
+runbook's own rule ("if the 95th-percentile finish time needs more than ~40 s, raise the commanded speed
+instead of the clock"). Nothing has been frozen into `house.csv`: the grader is still
+`20261129T085034Z_model_299.pt`.
+
+## 61.9 GiB was never the training run — the peak VRAM line charges the GPU to whoever prints it
+`notes/STATE.md` recorded "the mixed run peaked at 61.9 GiB against the 31.0 GiB every previous 2,048-env run
+used" and blamed `course_mix`. It was not `course_mix`. The softened run above used the identical
+`course_mix=0.25` at 2,048 envs on a quiet GPU and its own line prints **peak VRAM: 31.0 GiB**
+(`2026-11-30_08-49-43`, calibration row 2026-11-30T09:08Z).
+
+The mechanism is in `train-warm.sh`: the monitor loop samples
+`nvidia-smi --query-gpu=utilization.gpu,memory.used,power.draw` — *device-wide* — every 2 s into `vram.csv`,
+and the peak is the max of that column. The shaped run overlapped a 32-env GUI viewer from 22:00 to 22:13, and
+31.0 + 31.0 is 62.0. Anything that else is on the GPU — a viewer, a scored rollout, another participant's
+play session — is folded into the next run's "footprint", which is exactly how a non-issue became an
+event-day risk item.
+
+Two consequences, both cheap: the number to write into the runbook for the 2,048-env fine-tune cell is
+**31.0 GiB**; and the peak line should either be sampled per-process or refuse to print while a second compute
+app exists on the device, because a peak that silently includes someone else's session is not a measurement of
+this run at all. Same class of harness lie as `CORRIDOR_DEST_SPEED` not being forwarded and `make tb`
+port-forwarding the station's own 6006: the output is plausible, and it is about the wrong thing.
