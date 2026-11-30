@@ -1246,3 +1246,27 @@ Open before anything is frozen: the fast-trained duck's 46.9% is conditioned on 
 it at the default crawl band too (one 8-minute cell, and if it collapses the freeze is a trap for anyone who
 plays it without the knob) or make the band part of the ledger row. `house.csv` still points at
 `20261129T085034Z_model_299.pt` — unchanged, deliberately, until that is settled.
+
+## The speed knob is a training condition, not a scoring one — the trained-fast duck keeps its arrivals at the crawl band
+The gate on freezing `2026-11-30_10-03-29/model_598` was that its 46.9% was measured while *commanded* at
+0.32–0.40 m/s, and `freeze-house.sh` has nowhere to record a command band. Scored again on the authored lane,
+128 envs, strict arrival, this time with no speed knob at all (the default 0.15–0.35 band):
+
+| candidate (authored lane, n as shown) | arrived | crashed | arrival median / p95 |
+|---|---|---|---|
+| fast-trained @ crawl band (n=653) | **45.0% ±3.8** | **16.8%** | 28.8 / 38.3 s |
+| fast-trained @ 0.40 (n=1,109) | 46.9% ±2.9 | 51.2% | 22.4 / 25.8 s |
+| soft-slow @ crawl (n=896) | 37.4% ±3.2 | 51.1% | 26.1 / 34.8 s |
+| house @ crawl (n=673) | 0.0% | 25.3% | — |
+
+The rate holds (45.0 vs 46.9, inside each other's intervals) and the crash rate falls to a third. Commanding
+it faster buys earlier finishes — p95 25.8 s against 38.3 s — and nothing else. So the speed result from the
+sweep stands up from the other side: high speed is what *gave* the policy lateral authority during training,
+and the policy keeps it; it is not something the duck needs at play time. If the event wants fast finishes
+it can ask for the knob; if it wants a low-crash demo duck it should not.
+
+Which makes the freeze decision concrete and, for the first time, backed by a sample that can carry it:
+`2026-11-30_10-03-29/model_598.pt`, mount `forward`, played at the default band, arrives 45% of the time on
+the lane the participants are authoring against and crashes 17%, versus the currently shipped house duck at
+0% arrivals in 673 episodes. Still not frozen — that changes what every participant score is normalised
+against, and it is an event decision, not a cleanup.
