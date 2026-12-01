@@ -146,6 +146,9 @@ course-study: ## how many props a 5x1.2 lane can hold before it stops being driv
 arrival-curve: ## the measured clearance law: validator margin -> arrived/crashed, with 95% half-widths
 	@./scripts/arrival-curve.py $(if $(BLOCK),--block '$(BLOCK)')
 
+mirror-github: ## publish a scrubbed mirror of HEAD to GitHub (internal identifiers replaced in every blob, force-push by design)
+	@./scripts/push-github-mirror.sh
+
 bundle: ## export everything another machine needs to run these ducks (OUT=/tmp/microduck-bundle)
 	@./scripts/export-for-portable-deploy.sh --out $(or $(OUT),/tmp/microduck-bundle) --verify
 

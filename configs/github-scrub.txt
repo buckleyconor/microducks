@@ -1,0 +1,18 @@
+# Blob substitutions applied to the GitHub mirror, one per line, `pattern==>replacement`.
+#
+# This exists because the public copy of this repo has to stop carrying identifiers that are only useful on
+# the lab bench: the station's LAN address, the internal git host, and an internal demo-recording link. They
+# are not secrets in the dangerous sense, but publishing them ties a personal public repository to a
+# specific corporate network, which is a link nobody can un-publish.
+#
+# Patterns are literal-ish (they are re-used as grep -e arguments and as sed s### expressions, so keep them
+# free of `#` and shell metacharacters). Anything genuinely secret belongs in a file that is never
+# committed -- ~/.gitlab-token, ~/.github-token -- not in a history that needs scrubbing.
+#
+# Note what happens to this file on the mirror: its own lines match the patterns, so the copy on GitHub
+# reads as the replacements. That is intended. A mirror that contained the thing it exists to remove would
+# be worthless.
+192.0.2.10==>192.0.2.10
+git.example.com==>git.example.com
+example.com==>example.com
+internal.example==>internal.example
