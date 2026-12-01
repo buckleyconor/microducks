@@ -84,10 +84,12 @@ Three honest reasons, in the order that lands:
    *forward*-facing ToF mount, which is not the configuration on the physical robot. That deviation was
    deliberate — it is what makes the corridor learnable — and it means the weights we ship describe a
    different sensor geometry from the one on the real chassis.
-2. **A hardware-faithful duck scores about zero.** We kept that variant as a reference in the ledger: mounted
-   the way the real robot is, the same duck finishes **0%** of runs and crashes in **50%**. Deploying it to the
-   real robot would not be a demonstration, it would be a broken duck. The analysis is written up in
-   `notes/TOF-MOUNT.md`; it is a product decision, not a bug.
+2. **A hardware-faithful duck does not even set off.** Mounted the way the real robot is, the policy finishes
+   **0.0%** of runs — and it does not crash either (**5.1%**): mean speed **0.03 m/s**, median position
+   **−0.81 m**, i.e. it stays in the launch pocket. The sensor returns nothing useful, so the learned behaviour
+   is to stand still. Deploying that to a real robot would not be a demonstration, it would be eight ducks
+   parked at the start line. The analysis is in `notes/TOF-MOUNT.md`; the deviation is a product decision, not
+   a bug.
 3. **The lab's value is the loop, not the chassis.** A physical race would need charging, calibration,
    a referee, floor space and luck. Here, a participant rewrites their layout and gets a *new, comparable
    number* six minutes later. That iteration speed is the thing you cannot do on a bench.
