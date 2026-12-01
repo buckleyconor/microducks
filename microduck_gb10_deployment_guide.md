@@ -44,7 +44,7 @@ container — the station image is `x86_64`.
 | SimReady props | 3 packages, **398 MB**, `IsaacLab-802b8d5/assets/simready` | the env's default root, no override needed |
 | Walker export | `.pretrained_checkpoints/rsl_rl/https/…/PretrainedCheckpoints/rsl_rl/exported/policy.pt` | produced locally, see D9 |
 | Bundle | `microduck-bundle.tar.gz`, 82,124,773 B, sha256 `10d1a8e1…13a561`, 201 files | `sha256sum -c MANIFEST.sha256` → 200/200 OK |
-| MicroK8s | 1.35.6 (snap), device plugin v0.17.4, `nvidia.com/gpu: 1` | only needed for shape B |
+| MicroK8s | 1.35.6 (snap), device plugin v0.17.4, `nvidia.com/gpu: 1` | only needed for shape B; the hand-wiring is documented in `gpu/README.md` |
 | Footprint | ~30 GB (Isaac Sim 18 + venv 11 + props 0.4 + bundle 0.09) | plus policy data under `/data/lab` |
 
 ---

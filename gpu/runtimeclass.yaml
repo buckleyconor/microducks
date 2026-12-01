@@ -1,0 +1,8 @@
+# Maps the RuntimeClass name the NVIDIA device plugin manifest expects
+# ("nvidia") onto the handler MicroK8s already declares in
+# /var/snap/microk8s/current/args/containerd-template.toml
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: nvidia
+handler: nvidia-container-runtime
