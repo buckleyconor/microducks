@@ -73,6 +73,30 @@ preload `20261130T184620Z_model_877`, predecessor `20261130T145830Z_model_598`) 
 
 ---
 
+### Unpack so the pointers resolve
+
+`policies/CURRENT` and `policies/WARM_START` ship as **absolute paths** (`/data/lab/policies/house/...`), and
+`house-current.sh`, `freeze-house.sh`, the ledger lookup and the scoring scripts all assume that prefix. So
+reproduce the prefix instead of editing the pointers — a hand-edited pointer is a pointer nobody trusts, and
+the whole reason `CURRENT` exists is that nobody has to remember a path. Read them with
+`./scripts/house-current.sh` / `./scripts/house-current.sh WARM_START`; they take the pointer name as an
+argument and refuse anything else, because printing the grader to someone who asked for the preload is the
+failure that would go unnoticed.
+
+```bash
+tar -xzf microduck-bundle.tar.gz -C /tmp/mbundle           # the bundle is architecture-neutral
+mkdir -p /data/lab/logs /data/lab/results
+ln -s /tmp/mbundle/policies /data/lab/policies
+ln -s /tmp/mbundle/courses  /data/lab/courses
+cp /tmp/mbundle/results/results.csv /data/lab/results.csv   # cards reference courses/... relatively
+ln -s ~/microduck-gym/scripts /data/lab-scripts             # the in-pod layer, for §4(A)
+export PYTHONPATH=/tmp/mbundle/tasks                        # registers IsaacContrib-Corridor-MicroDuck
+./scripts/house-current.sh                                  # must print the grader path, not nothing
+```
+
+If `house-current.sh` prints nothing, the pointers are not resolving and every later command will quietly
+grade with "newest checkpoint" instead. That print is the check, not a nicety.
+
 ## 3. GB10 software bring-up
 
 | Component | This station | On GB10 |
@@ -147,7 +171,7 @@ that looks fine and grades nothing.
 3. **Training canary.** Run a short pinned block and score it:
 
    ```bash
-   BLOCK_ITERS=20 ./scripts/participant-block.sh        # ~3 min train + ~6 min score here
+   ./scripts/participant-block.sh 20                   # ~3 min train + ~6 min score here (ITERS is positional)
    ```
    Measured here on a 20-iteration block: **68.0% ±3.3 arrived, 7.0% crashed** at 128 envs. A GB10 that
    produces the same band has working gradients, working reward wiring and a working scorer.
@@ -191,6 +215,25 @@ transfer, the minutes will not.
 | 61.9 GiB VRAM warnings | resolved as an attribution artifact: device-wide sampling while a GUI shared the slice. A quiet block peaks at 31.0 GiB |
 | Viewer teardown | `pkill -f gui-play.py`; killing the `isaaclab -p` wrapper alone orphans Kit and leaves ~31 GiB held |
 
+## 9. Order of operations, so a dead end costs an hour and not a week
+
+Each step is a gate. Stop and resolve before buying the next one.
+
+| # | Do | Cost | Gate — what kills the plan |
+|---|---|---|---|
+| 1 | Install the Arm64 Isaac Sim + Isaac Lab pair, launch any GUI sample | ~1 h | no Arm64 build for the pinned pair, or Kit boots and cannot import `pxr` the way this image does |
+| 2 | Install `task-package/microduck_obstacle` into `isaaclab_tasks/contrib/`, set `PYTHONPATH` to the bundle's `tasks/`, list envs | ~15 min | the task id does not appear, or the agent cfg's distribution class will not import |
+| 3 | Fetch the four validated props (`scripts/fetch-assets.sh` / `make mirror`), then load the lane with no network | ~20 min + download | an asset 404s or the lane fails to spawn offline |
+| 4 | Unpack per §2, load the **grader** in `gui-play.py` at `ENVS=1`, `CORRIDOR_MOUNT=forward` | ~5 min | the duck does not walk, or `house-current.sh` prints nothing |
+| 5 | **Parity gate**: score the grader, 128 envs, seed 7, crawl | ~6 min | outside 73–83% arrived / 16–25% crashed → triage mount, arrival tolerance, asset geometry, physics versions, in that order |
+| 6 | `./scripts/participant-block.sh 20` (20 iterations), read s/iter and peak from `results/train-timing.tsv` | ~10 min | s/iter so slow that 240 iterations cannot fit the agenda slot — re-plan the block, not the physics |
+| 7 | Compare that canary's scored card to the station's 20-iteration result (**68.0% ±3.3 arrived, 7.0% crashed**) | free, it is the same run | training works but the score is far off → reward or sensor wiring differs; fix that before spending 20 minutes on a real block |
+| 8 | Pick the exec shape (§4): microk8s on Arm64, or `STATION=local` (~1 day), or run the in-pod layer by hand | 0–1 day | none — this is a choice, but make it before writing run-of-show notes |
+| 9 | One full 240-iteration rehearsal end to end, recorded, and only then renumber the agenda | ~25 min | the arrival band does not reproduce → the GB10 can demo but should not grade |
+
+Steps 5 and 9 are the only two that decide whether the GB10 is a grading station or a showcase box. Nothing
+in the bundle needs to change between those verdicts; the agenda numbers do.
+
 ## Appendix A — the three commands, pod-free
 
 Paths assume §4(A)'s anchors (`/workspace/isaaclab`, `/data/lab`) and an installed task package.
@@ -206,7 +249,7 @@ CORRIDOR_COURSE_MIX=0.25 CORRIDOR_DEST_SPEED=0.40 \
 CORRIDOR_REW_PROGRESS=0 CORRIDOR_REW_ARRIVAL=100 CORRIDOR_REW_NEWGROUND=40 \
 CORRIDOR_REW_WAYPOINT=25 CORRIDOR_REW_LIFE=-0.02 CORRIDOR_REW_RISK=-4 CORRIDOR_REW_FAIL=-30 \
 CORRIDOR_PPO_ENTROPY=0.01 CORRIDOR_PPO_LR=1e-4 CORRIDOR_PPO_KL=0.02 \
-CKPT=/data/lab/policies/house/$(cat /data/lab/policies/house/WARM_START) \
+CKPT=$(./scripts/house-current.sh WARM_START) \
   bash /data/lab-scripts/train-warm.sh station-gui 240
 
 # 2. score it headless (crawl, no speed override, authored lane only)
