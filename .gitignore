@@ -1,5 +1,8 @@
 # build trees and station data live outside the repo (/srv/microduck), never vendored
 /srv/
+# the exported bundle is an 82 MB artifact, published separately -- never in git
+microduck-bundle.tar.gz
+microduck-bundle.tar.gz.sha256
 vendor/
 *.log
 logs/
