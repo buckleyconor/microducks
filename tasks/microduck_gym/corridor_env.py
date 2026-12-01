@@ -658,6 +658,29 @@ def _lane_wall_usd(size: tuple[float, float, float]) -> str:
     return str(path)
 
 
+def tof_axis_report(quat_wxyz) -> tuple[tuple[float, float, float], float]:
+    """Optical axis and pitch below horizontal for a WXYZ camera quaternion looking down its local -Z.
+
+    The same number both sides of the calibration need: `tof-calibrate.py` prints it for the sim, and the
+    hardware frames are reduced to the row the target lands in, which is the same information.
+    """
+    w, x, y, z = (float(v) for v in quat_wxyz)
+    axis = (
+        -2.0 * (x * z + w * y),
+        -2.0 * (y * z - w * x),
+        -(1.0 - 2.0 * (x * x + y * y)),
+    )
+    pitch = math.degrees(math.asin(max(-1.0, min(1.0, -axis[2]))))
+    return axis, pitch
+
+
+def tof_fov_hint(sensor_cfg) -> float:
+    """Field of view implied by the pinhole aperture, so the log line reports what the sensor will do."""
+    hor = getattr(sensor_cfg.pattern_cfg, "horizontal_aperture", 0.0) or 0.0
+    focal = getattr(sensor_cfg.pattern_cfg, "focal_length", 1.0) or 1.0
+    return math.degrees(2.0 * math.atan(hor / (2.0 * focal))) if hor > 0.0 else float("nan")
+
+
 def _wall_spawn_cfg(usd_path: str):
     """Spawn cfg for one wall: a kinematic rigid body whose own USD carries the collider.
 
@@ -1694,14 +1717,16 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         # experiment and never the default. `backward` is a deliberate control that should reproduce
         # today's numbers; if the metric cannot separate `forward` from `backward`, the metric is broken
         # rather than the mount, and that is the cheaper thing to learn first.
-        mount = os.environ.get("CORRIDOR_MOUNT", "shipping")
-        if mount != "shipping":
-            theta = {"forward": -80.0, "backward": 100.0}[mount]
-            half = math.radians(theta) / 2.0
-            self.scene.head_tof.offset.rot = (math.cos(half), 0.0, math.sin(half), 0.0)
-            axis = (-math.sin(math.radians(theta)), 0.0, -math.cos(math.radians(theta)))
-            print(f"[corridor] ToF mount override '{mount}': theta={theta:+.0f} deg about +Y, "
-                  f"optical axis now ({axis[0]:+.2f}, {axis[1]:+.2f}, {axis[2]:+.2f}) in the mount frame")
+        # 2026-12-01: the nominal is now in doubt, and that is a bigger problem than the experiment. The
+        # nominal quaternion is written and documented as XYZW while the OffsetCfg consumes WXYZ, and the
+        # composed axis it produces is (-0.94, 0, +0.34) -- backwards and up -- against its own docstring's
+        # "optical axis 20 degrees down". A 0.12-4.0 m sensor on a 0.22 m head cannot report the nearest prop
+        # at 0.28 m while the prop stands 0.90 m away unless it is aimed at its own feet. So `forward` is a
+        # workaround, not a fidelity claim, and calibration is a *number*: CORRIDOR_MOUNT_THETA (degrees about
+        # +Y), CORRIDOR_MOUNT_FOV_DEG, CORRIDOR_MOUNT_DZ (m). scripts/tof-calibrate.py measures what the duck
+        # sees; notes/SIM2REAL-EVENT-PLAN.md is the procedure.
+        self._apply_tof_mount()
+        print(f"[corridor] ToF mount: {self._tof_mount_line}")
 
         self.scene.env_spacing = 14.0
 
@@ -1725,6 +1750,59 @@ class MicroDuckCorridorEnvCfg(MicroDuckObstacleAvoidanceEnvCfg):
         # 96Q slice is not infinite: `CORRIDOR_NCONMAX=768` if a run goes out of memory.
         self.sim.physics.solver_cfg.nconmax = int(os.environ.get("CORRIDOR_NCONMAX", "1024"))
         self.sim.physics.solver_cfg.njmax = 2048
+
+    def _apply_tof_mount(self):
+        """Resolve CORRIDOR_MOUNT / _THETA / _FOV_DEG / _DZ into one sensor geometry, and describe it.
+
+        Presets still work (`forward`, `backward`) so the measurements in notes/TOF-MOUNT.md stay
+        reproducible; a number works because that is what calibration produces. Whatever changes the
+        observation is reported in one line, because the failure this prevents is a run whose numbers
+        describe a sensor nobody can name afterwards.
+        """
+        sensor = self.scene.head_tof
+        mount = os.environ.get("CORRIDOR_MOUNT", "shipping").strip()
+
+        theta = None
+        if os.environ.get("CORRIDOR_MOUNT_THETA", "").strip():
+            theta = float(os.environ["CORRIDOR_MOUNT_THETA"])
+            label = f"theta={theta:+.1f} deg (CORRIDOR_MOUNT_THETA)"
+        elif mount in ("shipping", "nominal", ""):
+            label = "nominal (shipping)"
+        else:
+            presets = {"forward": -80.0, "backward": 100.0}
+            if mount in presets:
+                theta = presets[mount]
+                label = f"theta={theta:+.1f} deg (preset '{mount}')"
+            else:
+                try:
+                    theta = float(mount)
+                except ValueError:
+                    raise ValueError(
+                        f"CORRIDOR_MOUNT={mount!r} is neither a preset ({', '.join(presets)}) nor a number "
+                        "of degrees; use CORRIDOR_MOUNT_THETA for calibrated values"
+                    ) from None
+                label = f"theta={theta:+.1f} deg (CORRIDOR_MOUNT={mount})"
+
+        fov = float(os.environ.get("CORRIDOR_MOUNT_FOV_DEG", "") or 0.0)
+        dz = float(os.environ.get("CORRIDOR_MOUNT_DZ", "") or 0.0)
+
+        if theta is not None:
+            half = math.radians(theta) / 2.0
+            sensor.offset.rot = (math.cos(half), 0.0, math.sin(half), 0.0)
+        if fov > 0.0:
+            aperture = 2.0 * math.tan(math.radians(fov) / 2.0)
+            sensor.pattern_cfg.horizontal_aperture = aperture
+            sensor.pattern_cfg.vertical_aperture = aperture
+        if dz != 0.0:
+            pos = sensor.offset.pos
+            sensor.offset.pos = (pos[0], pos[1], pos[2] + dz)
+
+        axis, pitch = tof_axis_report(sensor.offset.rot)
+        effective_fov = fov if fov > 0.0 else tof_fov_hint(sensor)
+        self._tof_mount_line = (
+            f"{label} fov={effective_fov:.0f} deg dz={dz:+.2f} m -> "
+            f"axis ({axis[0]:+.2f}, {axis[1]:+.2f}, {axis[2]:+.2f}), {pitch:+.1f} deg down"
+        )
 
     def _apply_course_meshes(self, path):
         """Make each of the six slot prims spawn the prop the participant chose for it.

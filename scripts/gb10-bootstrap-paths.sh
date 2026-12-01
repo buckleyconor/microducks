@@ -76,7 +76,14 @@ ln -sfn "$ISAACLAB_TREE" /workspace/isaaclab
 
 echo "== the two in-pod mount points, as symlinks (guide §3, §4(A))"
 ln -sfn "$REPO/scripts" /data/lab-scripts     # train-warm.sh, corridor-eval.sh, gui-play.py
-ln -sfn "$BUNDLE/tasks"  /data/lab-tasks      # PYTHONPATH anchor: sitecustomize registers the corridor task
+# Tasks come from the git checkout when it exists: that is the copy under review and the one that will be
+# patched (the mount override landed there on 2026-12-01, and a bundle copy silently ran instead of it once
+# already). The bundle's copy is byte-identical apart from that patch, so this only decides which edits take.
+if [ -f "$REPO/tasks/sitecustomize.py" ]; then
+  ln -sfn "$REPO/tasks" /data/lab-tasks
+else
+  ln -sfn "$BUNDLE/tasks" /data/lab-tasks
+fi
 
 echo "== verify"
 fail=0
